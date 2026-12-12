@@ -8,7 +8,7 @@ REDEPLOY = (ROOT / "deploy" / "redeploy.sh").read_text()
 
 
 def test_scripts_parse():
-    for name in ("provision.sh", "redeploy.sh"):
+    for name in ("provision.sh", "redeploy.sh", "exec.sh"):
         subprocess.run(["bash", "-n", str(ROOT / "deploy" / name)], check=True)
 
 
@@ -34,3 +34,9 @@ def test_no_secret_is_echoed_or_traced():
             if line.strip().startswith(("echo", "printf", "step")):
                 for secret in ("PG_PASS", "DB_URL", "TOKEN", "API_KEY"):
                     assert f"${secret}" not in line and "${" + secret not in line, line
+
+
+def test_exec_wrapper_gives_a_tty_and_the_app_path():
+    ex = (ROOT / "deploy" / "exec.sh").read_text()
+    assert "env PYTHONPATH=/app" in ex and "script -q" in ex
+    assert 'exec.sh" python -m tools.prompt_release --sync-from-repo --activate-pinned' in REDEPLOY

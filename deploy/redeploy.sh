@@ -67,8 +67,8 @@ curl -fsS "https://$FQDN/healthz" && echo
 if az containerapp show -g "$RG" -n "$APP" --query "properties.template.containers[0].env[?name=='COMPANY_NAME'] | [0].name" \
      -o tsv | grep -q COMPANY_NAME; then
   step "prompt sync"
-  az containerapp exec -g "$RG" -n "$APP" --command "python -m tools.prompt_release --sync-from-repo --activate-pinned" \
-    || echo "redeploy: prompt sync failed; rerun it by hand" >&2
+  "$(dirname "$0")/exec.sh" python -m tools.prompt_release --sync-from-repo --activate-pinned \
+    || echo "redeploy: prompt sync failed; rerun deploy/exec.sh python -m tools.prompt_release --sync-from-repo --activate-pinned" >&2
 else
   step "prompt sync skipped: COMPANY_NAME is not set on the app (the swarm stays idle)"
 fi
