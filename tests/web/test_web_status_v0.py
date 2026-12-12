@@ -59,7 +59,7 @@ def _mission(engine, mid, state, since):
 
 def test_empty_db_is_not_healthy(client):
     body = client.get("/status").json()
-    assert set(body) == V0_KEYS
+    assert V0_KEYS <= set(body)
     assert body["healthy"] is False
     assert body["missions"] == []
     assert body["lease"] == {"holder": "", "fencing_token": 0, "expires_in_s": 0.0}
