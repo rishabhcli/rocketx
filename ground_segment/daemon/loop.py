@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
-from ground_segment.daemon import approvals, directives, receipts, stands
+from ground_segment.daemon import approvals, directives, durable_engine, receipts, stands
 from ground_segment.daemon.admin import current_tick, make_app
 from ground_segment.daemon.dispatcher import Dispatcher, adopt_inflight
 from ground_segment.daemon.executor import Executor
@@ -39,6 +39,7 @@ class Daemon:
         self.executor = Executor(dispatch_enabled=dispatcher.dispatch_enabled)
         self.stand_runner = stand_runner or stands.StandRunner(engine, dispatcher.http,
                                                                dispatch_enabled=dispatcher.dispatch_enabled)
+        self.durable = durable_engine.from_env(engine)   # DURABLE_WORKFLOW_MODE=durable: launch_mission runs on Durable
 
     def tick_once(self) -> dict:
         with self.engine.begin() as c:
@@ -61,6 +62,11 @@ class Daemon:
             expanded = directives.expand(c, tick)
         with self.engine.begin() as c:
             missions = self.executor.run(c, tick, token)
+        if self.durable is not None:
+            try:
+                self.durable.tick()
+            except Exception as e:  # Durable never stops the SQL engine
+                log.warning("durable_tick_failed error=%r", e)
         stand_runs = [self.stand_runner.run(**r) for r in self.executor.stand_requests]
         sent = self.dispatcher.send_pending(tick, token)
         return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "approvals": appr,
