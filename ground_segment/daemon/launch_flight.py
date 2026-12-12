@@ -396,6 +396,14 @@ def _arrived(mid, params, world, batches, has_kit) -> list:
 
 
 def _deployed(params, world) -> list:
+    # A kit that dies before OPERATING (health <= 0.05 or not alive, research/13 section 7.3's loss rule) ends the
+    # launch; otherwise the mission stays DEPLOYED forever and holds every later launch as vehicle_busy.
+    lost = world.get("kit_lost")
+    if lost:
+        ref = params.get("flight_ref")
+        return [Note({"last_error": f"kit {lost.get('assembly_id')} lost at tick {lost.get('tick')} "
+                                    f"(health {lost.get('health')}, bus {lost.get('bus_temp_k')} K)"}),
+                Checkpoint("FAILED", "kit_lost", evidence_ref=ref, detail=dict(lost))]
     rows = [r for r in (world.get("revenue") or []) if r["value"] is not None][-(OPERATING_RISES + 1):]
     if world.get("kit_unverified"):
         return []
@@ -495,13 +503,17 @@ def add_world(conn: Connection, mission: dict, params: dict, w: dict) -> None:
                                      ORDER BY stream_epoch DESC, tick DESC LIMIT :n"""),
                             {"t": int(mission["state_since_tick"]), "n": OPERATING_RISES + 1}).mappings().all()
         # A company-wide rise alone cannot identify which asset earned it.
-        asset = conn.execute(text("""SELECT tick, alive, node_id, has_fault, health FROM assembly_telemetry
+        asset = conn.execute(text("""SELECT tick, alive, node_id, has_fault, health, bus_temp_k, assembly_id
+            FROM assembly_telemetry
             WHERE (label=:label OR assembly_id=:label) AND tick > :start ORDER BY tick DESC LIMIT 1"""),
             {"label": params.get("kit_label"), "start": mission["state_since_tick"]}).first()
         w["kit_unverified"] = (not asset or asset.alive == 0 or asset.has_fault or
                                asset.node_id != params.get("destination_node") or
                                asset.health is not None and asset.health <= 0.05 or
                                w["tick"] - asset.tick > 1)
+        w["kit_lost"] = ({"tick": int(asset.tick), "health": asset.health, "bus_temp_k": asset.bus_temp_k,
+                          "assembly_id": asset.assembly_id}
+                         if asset and (asset.alive == 0 or asset.health is not None and asset.health <= 0.05) else None)
         w["revenue_counter"] = col
         w["revenue"] = [{"tick": int(r["tick"]), "value": None if r["value"] is None else float(r["value"]),
                          "ref": f"packet:{r['stream_epoch']}:{r['seq']}"} for r in reversed(rows)]
