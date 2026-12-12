@@ -1,0 +1,155 @@
+{
+  "title": "CalibrationDiagnosis",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "calibration_id",
+    "suspects",
+    "green_replay_run_id",
+    "green_within_tolerance",
+    "code_defect_suspected",
+    "code_defect_note",
+    "lessons",
+    "justification",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "hitl_trace_full",
+          "twin_trace_full",
+          "catalog_vehicle"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "calibration_id": {
+      "type": "string",
+      "pattern": "^CAL-[0-9]+$"
+    },
+    "suspects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "constant",
+          "twin_value",
+          "proposed_value",
+          "evidence_ref",
+          "expected_signature"
+        ],
+        "properties": {
+          "constant": {
+            "type": "string",
+            "enum": [
+              "max_q_limit_pa",
+              "body_radius_m",
+              "rot_vel_ms",
+              "fairing_mass_t",
+              "s1_dry_t",
+              "s2_dry_t",
+              "pad_elevation_m"
+            ]
+          },
+          "twin_value": {
+            "type": "number"
+          },
+          "proposed_value": {
+            "type": "number"
+          },
+          "evidence_ref": {
+            "type": "string",
+            "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+          },
+          "expected_signature": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "green_replay_run_id": {
+      "type": "string",
+      "pattern": "^TR-[0-9]+$"
+    },
+    "green_within_tolerance": {
+      "type": "boolean"
+    },
+    "code_defect_suspected": {
+      "type": "boolean"
+    },
+    "code_defect_note": {
+      "type": "string"
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lesson_text",
+          "evidence_refs",
+          "applies_to"
+        ],
+        "properties": {
+          "lesson_text": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(qual|flight|receipt):[A-Za-z0-9_.:@-]+$"
+            }
+          },
+          "applies_to": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "strategist",
+                "engineer.flight",
+                "engineer.site",
+                "reviewer"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "justification": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}

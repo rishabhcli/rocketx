@@ -1,0 +1,337 @@
+{
+  "title": "Directive",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "missions_to_start",
+    "capex_requests",
+    "lane_weights",
+    "budget_caps",
+    "price_bands",
+    "design_fanout",
+    "cadence_s",
+    "lessons",
+    "forecast",
+    "justification",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "leaderboard_top10",
+          "mission_history_full",
+          "payback_rows_all",
+          "market_macro_series",
+          "catalog_modules",
+          "lessons_all_active"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "missions_to_start": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mission_kind",
+          "vehicle_blueprint_id",
+          "payload_kind",
+          "destination_node",
+          "max_spend_usd",
+          "priority",
+          "justification"
+        ],
+        "properties": {
+          "mission_kind": {
+            "type": "string",
+            "enum": [
+              "orbit_demo",
+              "compute_sat",
+              "power_sat",
+              "rfp_delivery"
+            ]
+          },
+          "vehicle_blueprint_id": {
+            "type": "string"
+          },
+          "payload_kind": {
+            "type": "string",
+            "enum": [
+              "none",
+              "compute_kit",
+              "power_kit"
+            ]
+          },
+          "destination_node": {
+            "type": "string"
+          },
+          "max_spend_usd": {
+            "type": "number"
+          },
+          "priority": {
+            "type": "integer",
+            "enum": [
+              1,
+              2,
+              3
+            ]
+          },
+          "justification": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "capex_requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "capex_kind",
+          "spaceport_id",
+          "justification"
+        ],
+        "properties": {
+          "capex_kind": {
+            "type": "string",
+            "enum": [
+              "earth_pad_with_dish"
+            ]
+          },
+          "spaceport_id": {
+            "type": "string"
+          },
+          "justification": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "lane_weights": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lane",
+          "weight"
+        ],
+        "properties": {
+          "lane": {
+            "type": "string",
+            "enum": [
+              "a_launch",
+              "b_compute",
+              "c_energy",
+              "d_shovels",
+              "e_rfp",
+              "f_desk",
+              "g_booster"
+            ]
+          },
+          "weight": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "budget_caps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reserve_floor_usd",
+        "per_mission_cap_usd",
+        "hitl_usd_per_hour",
+        "credit_max_payback_ticks"
+      ],
+      "properties": {
+        "reserve_floor_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "per_mission_cap_usd": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "hitl_usd_per_hour": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "credit_max_payback_ticks": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    },
+    "price_bands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "market",
+          "commodity",
+          "floor_usd",
+          "ceiling_usd"
+        ],
+        "properties": {
+          "market": {
+            "type": "string"
+          },
+          "commodity": {
+            "type": "string"
+          },
+          "floor_usd": {
+            "type": "number"
+          },
+          "ceiling_usd": {
+            "type": "number"
+          }
+        }
+      }
+    },
+    "design_fanout": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "objective",
+        "n",
+        "axes"
+      ],
+      "properties": {
+        "objective": {
+          "type": "string"
+        },
+        "n": {
+          "type": "integer"
+        },
+        "axes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cadence_s": {
+      "type": "integer"
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lesson_text",
+          "evidence_refs",
+          "applies_to"
+        ],
+        "properties": {
+          "lesson_text": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(qual|flight|receipt):[A-Za-z0-9_.:@-]+$"
+            }
+          },
+          "applies_to": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "strategist",
+                "engineer.flight",
+                "engineer.site",
+                "reviewer"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "forecast": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "lo",
+        "hi",
+        "horizon_ticks",
+        "basis_refs"
+      ],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "enum": [
+            "revenue_per_tick_usd",
+            "cash_usd",
+            "nev_usd"
+          ]
+        },
+        "lo": {
+          "type": "number"
+        },
+        "hi": {
+          "type": "number"
+        },
+        "horizon_ticks": {
+          "type": "integer"
+        },
+        "basis_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+          }
+        }
+      }
+    },
+    "justification": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}
