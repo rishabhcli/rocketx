@@ -96,7 +96,7 @@ def _orderbooks(payload: dict | None) -> dict[tuple[str, str], dict]:
 
 def _inventories(conn) -> dict[tuple[str, str], float]:
     """(node, commodity) -> tonnes we hold, from the newest state/telemetry_full snapshot. [CONFIRM field]"""
-    row = conn.execute(text("""SELECT payload_json FROM world_snapshots WHERE source IN ('state', 'telemetry_full')
+    row = conn.execute(text("""SELECT payload_json FROM world_snapshots WHERE source IN ('state', 'telemetry_full', 'telemetry_compact')
                                ORDER BY tick DESC, fetched_ms DESC LIMIT 1""")).first()
     inv = (_j(row[0]) or {}).get("inventories") if row else None
     out: dict[tuple[str, str], float] = {}
