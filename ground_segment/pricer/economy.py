@@ -37,13 +37,30 @@ def _scalar(conn, sql, **kw):
 
 
 def _latest_sample(conn) -> dict | None:
+    """Newest nev_samples row; until the world cache supplies NEV (whoami), fall back to the ingestor's
+    telemetry for cash, debt and revenue counters (nev_usd is then None: unknown, not guessed)."""
     r = conn.execute(text("SELECT * FROM nev_samples ORDER BY tick DESC LIMIT 1")).mappings().first()
-    return dict(r) if r else None
+    t = conn.execute(text("""SELECT tick, cash_usd, credit_debt_usd, orbital_compute_revenue_usd,
+                             beamed_power_revenue_usd FROM telemetry ORDER BY tick DESC, stream_epoch DESC LIMIT 1""")).first()
+    if r and (t is None or r["tick"] >= t[0]):
+        return dict(r)
+    if t is None:
+        return dict(r) if r else None
+    return {"tick": t[0], "nev_usd": None, "cash_usd": t[1], "debt_usd": t[2], "off_earth_assets_usd": None,
+            "compute_revenue_cum_usd": t[3], "power_revenue_cum_usd": t[4], "lane_breakdown_json": json.dumps(
+                {"b_compute": t[3] or 0.0, "c_energy": t[4] or 0.0}, sort_keys=True, separators=(",", ":")),
+            "source": "telemetry"}
+
+
+_TELEMETRY_COL = {"cash_usd": "cash_usd", "debt_usd": "credit_debt_usd"}
 
 
 def _series(conn, col: str, points: int = SERIES_POINTS) -> list[list]:
     rows = conn.execute(text(f"SELECT tick, {col} FROM nev_samples WHERE {col} IS NOT NULL "
                              f"ORDER BY tick DESC LIMIT :n"), {"n": points}).all()
+    if not rows and col in _TELEMETRY_COL:
+        rows = conn.execute(text(f"SELECT tick, {_TELEMETRY_COL[col]} FROM telemetry "
+                                 f"ORDER BY tick DESC LIMIT :n"), {"n": points}).all()
     return [[int(t), float(v)] for t, v in reversed(rows)]
 
 
@@ -51,6 +68,10 @@ def _lane_rates(conn, window: int) -> dict[str, float]:
     """Revenue per tick by lane, from cumulative counters over the last `window` ticks."""
     rows = conn.execute(text("SELECT tick, lane_breakdown_json FROM nev_samples ORDER BY tick DESC LIMIT :n"),
                         {"n": window + 1}).all()
+    if len(rows) < 2:     # no NEV samples yet: the same counters straight from telemetry
+        rows = [(t, json.dumps({"b_compute": c or 0.0, "c_energy": pw or 0.0})) for t, c, pw in conn.execute(text(
+            """SELECT tick, orbital_compute_revenue_usd, beamed_power_revenue_usd FROM telemetry
+               ORDER BY tick DESC LIMIT :n"""), {"n": window + 1})]
     if len(rows) < 2:
         return {}
     (t1, new), (t0, old) = rows[0], rows[-1]
@@ -63,7 +84,8 @@ def _lane_rates(conn, window: int) -> dict[str, float]:
 
 def status_nev(conn: Connection) -> dict:
     s = _latest_sample(conn)
-    return {"nev_usd": float(s["nev_usd"]) if s else 0.0, "cash_usd": float(s["cash_usd"]) if s else 0.0,
+    return {"nev_usd": float(s["nev_usd"]) if s and s["nev_usd"] is not None else 0.0,
+            "cash_usd": float(s["cash_usd"]) if s else 0.0,
             "debt_usd": float(s["debt_usd"]) if s else 0.0, "series": _series(conn, "nev_usd")}
 
 
@@ -84,7 +106,8 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     tick = int(s["tick"]) if s else None
     cash = float(s["cash_usd"]) if s else 0.0
     debt = float(s["debt_usd"]) if s else 0.0
-    nev = float(s["nev_usd"]) if s else 0.0
+    nev = float(s["nev_usd"]) if s and s["nev_usd"] is not None else None
+    nev_source = (s or {}).get("source", "nev_samples") if s else None
 
     # Money already spoken for
     committed = 0.0
@@ -104,6 +127,13 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     # Burn and runway: cash change per tick over the window, revenue included (net burn)
     past = conn.execute(text("SELECT tick, cash_usd FROM nev_samples WHERE tick <= :t ORDER BY tick DESC LIMIT 1"),
                         {"t": (tick or 0) - burn_window}).first() if s else None
+    if s and past is None:
+        past = conn.execute(text("SELECT tick, cash_usd FROM telemetry WHERE tick <= :t ORDER BY tick DESC LIMIT 1"),
+                            {"t": tick - burn_window}).first()
+    if s and past is None:   # less history than the window: use the oldest point we have (>= 5 ticks back)
+        src = "nev_samples" if s.get("source") != "telemetry" else "telemetry"
+        past = conn.execute(text(f"SELECT tick, cash_usd FROM {src} WHERE tick <= :t ORDER BY tick LIMIT 1"),
+                            {"t": tick - 5}).first()
     burn = None
     if past and tick is not None and tick > past[0]:
         burn = round((float(past[1]) - cash) / (tick - past[0]), 2)       # + = cash going down
@@ -118,7 +148,12 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     llm_hour = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM agent_calls WHERE canary = 0 "
                                    "AND created_ms >= :t", t=now_ms() - 3_600_000) or 0)
     rev_cum = (float(s["compute_revenue_cum_usd"] or 0) + float(s["power_revenue_cum_usd"] or 0)) if s else 0.0
-    cash_spent = (float(first[2]) - cash + rev_cum) if (first and s) else 0.0
+    if first is None:     # no NEV samples yet: start of match from telemetry
+        f2 = conn.execute(text("SELECT tick, cash_usd FROM telemetry ORDER BY tick LIMIT 1")).first()
+        start_cash = float(f2[1]) if f2 else None
+    else:
+        start_cash = float(first[2])
+    cash_spent = (start_cash - cash + rev_cum) if (start_cash is not None and s) else 0.0
 
     # Resources: newest row per assembly
     fleet = []
@@ -150,10 +185,11 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     return {
         "tick": tick, "generated_ms": now_ms(),
         "money": {
-            "nev_usd": nev, "cash_usd": cash, "debt_usd": debt,
+            "nev_usd": nev, "nev_source": nev_source, "cash_usd": cash, "debt_usd": debt,
             "nev_start_usd": float(first[1]) if first else None,
-            "nev_change_usd": round(nev - float(first[1]), 2) if first else None,
-            "nev_change_pct": round(100 * (nev - float(first[1])) / float(first[1]), 2) if first and first[1] else None,
+            "nev_change_usd": round(nev - float(first[1]), 2) if first and nev is not None else None,
+            "nev_change_pct": round(100 * (nev - float(first[1])) / float(first[1]), 2)
+            if first and first[1] and nev is not None else None,
             "reserve_floor_usd": reserve, "committed_missions_usd": round(committed, 2),
             "escrow_orders_usd": round(escrow_orders, 2), "escrow_rfp_bonds_usd": round(escrow_bonds, 2),
             "free_cash_usd": round(free, 2), "net_burn_per_tick_usd": burn, "runway_ticks_to_reserve": runway,
