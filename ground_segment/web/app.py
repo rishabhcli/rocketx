@@ -415,3 +415,97 @@ def ops(engine: Engine = Depends(get_engine)) -> dict:
     """Test stands, pending approvals and qualification missions. Reads S1's tables; writes nothing."""
     with engine.connect() as c:
         return ops_view(c)
+
+
+# ---- /why: what stands between us and orbit, in launch order (read-only) ----------------------------
+
+FLYING_STATES = {"LAUNCHED", "IN_TRANSIT", "ARRIVED", "DEPLOYED", "OPERATING", "COMPLETE"}
+START_CMD = ("python -m tools.admin mission start --kind orbit_demo --dest sso_polar --az -15 --payload none "
+             "(on the live actor)")
+
+
+def _check(cid: str, label: str, ok, detail: str, owner: str, fix: str) -> dict:
+    return {"id": cid, "label": label, "ok": ok, "detail": detail, "owner": owner, "fix": fix}
+
+
+def why_view(c, now: int) -> dict:
+    out = []
+    newest = c.execute(text("SELECT max(received_ms) FROM stream_packets")).scalar()
+    age = None if newest is None else (now - int(newest)) / 1000.0
+    out.append(_check("stream", "Live game data is arriving", age is not None and age < 10,
+                      "no packets yet" if age is None else f"newest packet {age:.1f} s old",
+                      "S1", "start ingest (make run) with SPACERACE_API_TOKEN set"))
+
+    lease = c.execute(text("SELECT holder, expires_ms FROM lease WHERE lease_name = 'daemon'")).first()
+    alive = lease is not None and int(lease.expires_ms) > now
+    out.append(_check("daemon", "The daemon is running (holds the lease)", alive,
+                      "no daemon has ever run here" if lease is None else
+                      f"holder {lease.holder}, " + ("alive" if alive else "lease expired"),
+                      "S1", "run the supervisor with the daemon child on the live actor"))
+
+    sent = c.execute(text("SELECT count(*) FROM batches WHERE canary = 0 AND status IN "
+                          "('sent', 'queued', 'confirmed', 'partial', 'deduplicated')")).scalar_one()
+    dry = c.execute(text("SELECT count(*) FROM policy_blocks WHERE rule_id = 'R0-dry'")).scalar_one()
+    dispatch_ok = True if sent else (False if dry else None)
+    out.append(_check("dispatch", "Actions are really sent to the game", dispatch_ok,
+                      f"{sent} batches sent" if sent else (f"{dry} batches stopped as dry runs" if dry
+                                                           else "no batch has been created yet"),
+                      "S3 operator + S1", "set DISPATCH_ENABLED=1 on the one live actor only"))
+
+    progs = _rows(c, "SELECT status FROM programs WHERE mode = 'flight' AND phase = 'ascent' "
+                     "ORDER BY created_ms DESC")
+    released = any(p.status == "released" for p in progs)
+    out.append(_check("flight_program", "A released ascent program", released,
+                      "released" if released else ("none submitted" if not progs else
+                                                   f"newest is {progs[0].status}"),
+                      "S2", "submit ascent_param.py; release needs G0-G2, review and the G3 stand"))
+
+    cal = c.execute(text("SELECT calibration_id FROM twin_calibrations WHERE verdict = 'locked' "
+                         "ORDER BY locked_ms DESC LIMIT 1")).scalar()
+    out.append(_check("calibration", "A locked twin calibration (R12)", cal is not None,
+                      cal or "none locked", "S2", "the first nominal G3 flight stand builds and locks CAL-n"))
+
+    m = c.execute(text("SELECT mission_id, state, last_error FROM missions WHERE workflow = 'launch_mission' "
+                       "AND canary = 0 ORDER BY (CASE WHEN state = 'FAILED' THEN 1 ELSE 0 END), created_ms DESC "
+                       "LIMIT 1")).first()
+    out.append(_check("mission", "A launch mission is started", m is not None and m.state != "FAILED",
+                      "none" if m is None else f"{m.mission_id} {m.state}", "S1", START_CMD))
+
+    state = None if m is None else m.state
+    out.append(_check("mission_hold", "The mission is not held by a rule",
+                      None if m is None else not m.last_error,
+                      "–" if m is None else (m.last_error or "not held"), "S1",
+                      "see policy_blocks for the rule; R4 = cash floor, R12/R13 = program or calibration"))
+
+    t = c.execute(text("SELECT cash_usd, home_clearance, home_next_clear_eta_ticks, in_transit_count FROM telemetry "
+                       "ORDER BY stream_epoch DESC, tick DESC LIMIT 1")).first()
+    clear = None if t is None or t.home_clearance is None else t.home_clearance == "clear"
+    out.append(_check("weather", "Home spaceport weather is clear (R6)", clear,
+                      "unknown" if clear is None else
+                      f"{t.home_clearance}" + ("" if clear else f", next clear in {t.home_next_clear_eta_ticks} ticks"),
+                      "game", "wait; the GO poll launches at the first clear tick"))
+
+    go_ok, go_detail = None, "only polled in AWAITING_WEATHER"
+    if state == "AWAITING_WEATHER":
+        p = c.execute(text("SELECT poll_id, decision, votes_json FROM go_polls WHERE mission_id = :m "
+                           "ORDER BY tick DESC, created_ms DESC LIMIT 1"), {"m": m.mission_id}).first()
+        if p is None:
+            go_ok, go_detail = False, "no GO poll yet"
+        else:
+            bad = [f"{v.get('station')}={v.get('vote')}" for v in _json(p.votes_json, [])
+                   if isinstance(v, dict) and v.get("vote") != "go"]
+            go_ok = p.decision == "go"
+            go_detail = f"{p.poll_id} {p.decision}" + (f": {', '.join(bad)}" if bad else "")
+    out.append(_check("go_poll", "Every GO poll station votes go", go_ok, go_detail, "S1",
+                      "fix the station that votes hold / no_go"))
+
+    in_orbit = state in FLYING_STATES or bool(t is not None and t.in_transit_count)
+    blocking = None if in_orbit else next((x for x in out if x["ok"] is False), None)
+    return {"in_orbit": in_orbit, "mission_state": state, "blocking": blocking, "checks": out}
+
+
+@router.get("/why")
+def why(engine: Engine = Depends(get_engine)) -> dict:
+    """Why we are not in orbit: the first failing check, its owner and the fix. Reads only."""
+    with engine.connect() as c:
+        return why_view(c, now_ms())
