@@ -45,7 +45,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 <span class="kv">packet age <span id="age">–</span></span>
 <span class="kv">lease <span id="lease">–</span></span>
 <span class="kv">NEV <span id="nev">–</span></span>
-<span id="halt" class="pill bad" hidden>HALTED</span>
+<span id="halt" class="pill bad" style="display:none">HALTED</span>
 <span id="err" class="pill bad">status unreachable</span>
 </header>
 <main>
@@ -95,7 +95,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
     $('age').textContent = s.last_packet_age_s < 0 ? 'no packets' : s.last_packet_age_s.toFixed(1) + ' s';
     $('lease').textContent = s.lease.holder ? s.lease.holder + ' #' + s.lease.fencing_token + ' (' + s.lease.expires_in_s.toFixed(0) + ' s)' : 'none';
     $('nev').textContent = s.nev.series.length ? money(s.nev.nev_usd) : '–';
-    $('halt').hidden = !s.policy.halt;
+    $('halt').style.display = s.policy.halt ? 'inline-block' : 'none';
 
     set('missions', s.missions.length ? s.missions.map(m =>
       '<div class="m"><div class="row" style="border:0;padding:0"><b>' + esc(m.mission_id) + '</b><span>' +
