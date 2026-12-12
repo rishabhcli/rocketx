@@ -6,6 +6,10 @@ and runs the paid stand step (REVIEW_OK), which only the daemon may call.
 DRAFT -G0-> LINT_OK -G1-> TWIN_OK -G2-> SWEEP_OK -G2R-> REVIEW_OK -stands-> HITL_OK -> RELEASED
                                                                                    \\-> CALIBRATION_PENDING -> RELEASED
 Any failing gate -> REJECTED.
+
+At REVIEW_OK the pipeline's G3 row for each finished stand run (run_ref = SR-n) is the verdict, the same rows the
+GO poll's stand station reads; the daemon's own read of the response only decides whether to spend on the next run
+before that row exists.
 """
 from __future__ import annotations
 
@@ -68,12 +72,14 @@ def _stand_steps(mid: str, program: dict, world: dict, params: dict, tick: int) 
         rows = by_label.get(label, [])
         last = rows[-1] if rows else None
         if last and last["status"] == "done":
-            ok = outcome_passed(last["kind"], last)
-            if ok:
-                continue
-            return [Note({"last_error": f"stand {label} failed ({last['stand_run_id']})"}),
-                    Checkpoint("REJECTED", "stand_failed", evidence_ref=f"stand:{last['stand_run_id']}",
-                               detail={"label": label})]
+            g3 = world.get("g3", {}).get(last["stand_run_id"])
+            if g3 is not None and not g3["passed"]:
+                return [Note({"last_error": f"stand {label} failed G3 (qual:{g3['qual_id']})"}),
+                        Checkpoint("REJECTED", "G3_fail", evidence_ref=f"qual:{g3['qual_id']}",
+                                   detail={"label": label, "stand_run_id": last["stand_run_id"]})]
+            if g3 is None and not outcome_passed(last["kind"], last):
+                return []          # looks failed or unreadable: spend nothing more until the pipeline's G3 row
+            continue
         if last and last["status"] == "submitted":
             return []                                     # the call is in flight
         if last and last["status"] == "not_run":
@@ -119,9 +125,11 @@ def _stand_steps(mid: str, program: dict, world: dict, params: dict, tick: int) 
         clear = [Note({"held_by": None, "last_error": None})] if params.get("held_by") else []
         note = [Note(shear_note)] if shear_note else []
         return clear + note + [StandRequest(kind=kind, label=label, body=body, program_hash=program["program_hash"])]
-    last_ref = max((r[-1]["stand_run_id"] for r in by_label.values()), default=None)
-    return [Checkpoint("HITL_OK", "stands_passed", evidence_ref=f"stand:{last_ref}" if last_ref else None,
-                       detail={"runs": runs})]
+    g3s = [world.get("g3", {}).get(by_label[label][-1]["stand_run_id"]) for label in runs]
+    if any(g is None for g in g3s):
+        return []                  # every run is done; HITL_OK waits for the pipeline's G3 row of each one
+    return [Checkpoint("HITL_OK", "G3_pass", evidence_ref=f"qual:{g3s[-1]['qual_id']}",
+                       detail={"runs": runs, "g3": [g["qual_id"] for g in g3s]})]
 
 
 def advance(mission: dict, params: dict, world: dict, batches: dict, signals: list[dict]) -> list:

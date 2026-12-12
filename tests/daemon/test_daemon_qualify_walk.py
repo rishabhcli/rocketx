@@ -210,6 +210,91 @@ def test_seeded_runs_hold_when_no_shear_is_known(engine):
     assert len(w.calls) == 1 and w.state() == "REVIEW_OK"  # the nominal ran; the seeds wait
     assert ("guard:wind_shear",) in w.q("SELECT rule_id FROM policy_blocks")
 
+def test_locked_calibration_already_there_releases_at_hitl_ok(engine):
+    w = World(engine)
+    w.program("sha256:old")
+    w.qual("sha256:old", "G3", run_ref="SR-0")            # an earlier program of the same blueprint
+    w.calibration("CAL-1", "qual:Q-1")
+    w.program("sha256:asc", patch_ref="human:2")
+    w.tick_once()                                          # QP-1 (old) and QP-2 (asc) start
+    for gate in ("G0", "G1"):
+        w.qual("sha256:asc", gate)
+    w.sweep("sha256:asc", 4.0)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(12)
+    assert w.state(w.mid("sha256:asc")) == "RELEASED"
+    assert w.trail(w.mid("sha256:asc"))[-2:] == ["HITL_OK", "RELEASED"]
+
+
+def test_calibration_for_another_blueprint_does_not_release(engine):
+    w = World(engine)
+    w.program("sha256:other", env={**ENV, "blueprint_id": "bp_heavy"})
+    w.qual("sha256:other", "G3", run_ref="SR-0")
+    w.calibration("CAL-1", "qual:Q-1")                     # locked, but for bp_heavy
+    w.program("sha256:asc", patch_ref="human:2")
+    w.tick_once()
+    for gate in ("G0", "G1"):
+        w.qual("sha256:asc", gate)
+    w.sweep("sha256:asc", 4.0)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(12)
+    assert w.state(w.mid("sha256:asc")) == "CALIBRATION_PENDING"
+
+
+def test_recalibrated_sweep_failure_rejects(engine):
+    w = World(engine)
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(7)
+    assert w.state() == "CALIBRATION_PENDING"
+    first_g3 = w.q("SELECT qual_id FROM qual_results WHERE gate = 'G3' ORDER BY created_ms, qual_id")[0][0]
+    w.calibration("CAL-1", f"qual:{first_g3}")
+    at = db.now_ms() + 1000
+    w.qual("sha256:asc", "G1", at=at)
+    bad = w.qual("sha256:asc", "G2", passed=False, at=at)
+    w.tick_once()
+    assert w.state() == "REJECTED"
+    assert w.q("SELECT evidence_ref FROM mission_events WHERE to_state = 'REJECTED'") == [(f"qual:{bad}",)]
+
+
+def test_g3_failure_rejects_with_its_qual_ref_and_stops_spending(engine):
+    w = World(engine)
+    w.g3_override = {"seed2": False}
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(8)
+    assert w.state() == "REJECTED"
+    assert [b.get("dispersion_seed") for _, b in w.calls] == [None, 1, 2]     # seed 3 never ran
+    bad = w.q("SELECT qual_id FROM qual_results WHERE gate = 'G3' AND passed = 0")[0][0]
+    assert w.q("SELECT trigger_name, evidence_ref FROM mission_events WHERE to_state = 'REJECTED'") == [
+        ("G3_fail", f"qual:{bad}")]
+
+
+def test_pipeline_g3_row_is_the_verdict_not_the_daemons_read(engine):
+    w = World(engine)
+    w.g3_override = {"nominal": False}                    # the stand said success, the pipeline's G3 row says fail
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(4)
+    assert w.state() == "REJECTED"
+
+
+def test_unreadable_result_waits_for_the_pipeline_before_spending_more(engine):
+    w = World(engine, stand=lambda req, body: httpx.Response(200, json={"result": {"status": "weird"}}))
+    w.pipeline_on = False
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(5)
+    assert len(w.calls) == 1 and w.state() == "REVIEW_OK"  # no G3 row yet and no readable pass: nothing more is spent
+    sr = w.q("SELECT stand_run_id FROM stand_runs")[0][0]
+    w.qual("sha256:asc", "G3", passed=True, run_ref=sr)    # the pipeline judges it a pass
+    w.tick_once(2)
+    assert len(w.calls) == 2
+
 
 def test_site_walk_four_scenarios_to_released(engine):
     w = World(engine)
@@ -221,4 +306,5 @@ def test_site_walk_four_scenarios_to_released(engine):
     assert [b["scenario"] for _, b in w.calls] == ["high_heat", "cme_storm", "kessler_debris", "orbital_conjunction"]
     assert all(b == {"code": SRC, "scenario": b["scenario"], "ticks": 72, "seed": 42} for _, b in w.calls)
     assert w.state() == "RELEASED"                         # site programs skip calibration in Tier 1
+
 

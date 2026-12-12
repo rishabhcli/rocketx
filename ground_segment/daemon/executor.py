@@ -106,9 +106,9 @@ def qualify_world(conn: Connection, base: dict, mission: dict, params: dict) -> 
     except ValueError:
         p["envelope"] = {}
     w["program"] = p
-    cal = conn.execute(text("SELECT calibration_id, locked_ms FROM twin_calibrations WHERE verdict = 'locked' "
-                            "ORDER BY locked_ms DESC LIMIT 1")).mappings().first()
-    w["locked_calibration"] = dict(cal) if cal else None
+    cal = qualify_inputs.locked_calibration(conn, p["envelope"].get("blueprint_id"))
+    w["locked_calibration"] = cal
+    w["g3"] = qualify_inputs.g3_by_run(conn, h)
     w["sweep_wind_shear_ms"] = qualify_inputs.sweep_wind_shear_ms(conn, h)
     w["live_wind_shear_ms"] = qualify_inputs.live_wind_shear_ms(conn)
     qual = {}

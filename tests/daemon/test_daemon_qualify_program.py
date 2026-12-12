@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import text
 
 from ground_segment.common import db
-from ground_segment.daemon import approvals
+from ground_segment.daemon import approvals, stands
 from ground_segment.daemon.dispatcher import Dispatcher
 from ground_segment.daemon.loop import Daemon
 from ground_segment.daemon.policy import evaluate
@@ -51,7 +51,20 @@ def daemon(engine, stand, enabled=True):
     d = Daemon(engine, Dispatcher(engine, http, dispatch_enabled=enabled, sleep=lambda s: None), "me",
                stand_runner=StandRunner(engine, http, dispatch_enabled=enabled))
     d.executor.dispatch_enabled = enabled
+    tick_once = d.tick_once
+    d.tick_once = lambda: (g3_pipeline(engine), tick_once())[1]
     return d
+
+
+def g3_pipeline(engine):
+    """The twin pipeline's part: one G3 row per finished stand run (run_ref = SR-n), judged on the response."""
+    with engine.connect() as c:
+        rows = c.execute(text("SELECT s.*, p.mode FROM stand_runs s JOIN programs p ON p.program_hash = s.program_hash "
+                              "WHERE s.status = 'done' AND NOT EXISTS (SELECT 1 FROM qual_results q WHERE q.gate = 'G3' "
+                              "AND q.run_ref = s.stand_run_id)")).mappings().all()
+    for r in rows:
+        qual(engine, r["program_hash"], "G3", passed=bool(stands.outcome_passed(r["kind"], dict(r))), mode=r["mode"],
+             run_ref=r["stand_run_id"])
 
 
 def program(engine, h, mode, env):
@@ -61,12 +74,12 @@ def program(engine, h, mode, env):
                   {"h": h, "m": mode, "ph": "ascent" if mode == "flight" else "site", "e": json.dumps(env)})
 
 
-def qual(engine, h, gate, passed=True, mode="flight", at=None):
+def qual(engine, h, gate, passed=True, mode="flight", at=None, run_ref=None):
     with engine.begin() as c:
         n = db.next_counter(c, "Q")
-        c.execute(text("INSERT INTO qual_results (qual_id, program_hash, gate, mode, passed, status, metrics_json, "
-                       "created_tick, created_ms) VALUES (:q, :h, :g, :m, :p, 'done', '{}', 500, :t)"),
-                  {"q": f"Q-{n}", "h": h, "g": gate, "m": mode, "p": int(passed), "t": at or db.now_ms()})
+        c.execute(text("INSERT INTO qual_results (qual_id, program_hash, gate, mode, passed, status, run_ref, metrics_json, "
+                       "created_tick, created_ms) VALUES (:q, :h, :g, :m, :p, 'done', :r, '{}', 500, :t)"),
+                  {"q": f"Q-{n}", "h": h, "g": gate, "m": mode, "p": int(passed), "r": run_ref, "t": at or db.now_ms()})
 
 
 def q(engine, sql):
