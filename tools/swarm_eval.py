@@ -307,21 +307,25 @@ def eval_c7_live(engine: Engine, gateway: Gateway, *, version: str | None, effor
                   {"w": worker_id, "exp": now + 120_000, "t": task_id})
     w = Worker(engine, gateway, spawner, router, worker_id=worker_id,
                toolsets=lambda prompt_id, task: tools.toolset_for(engine, prompt_id, task))
-    status = w.process(task_id)
+    w.process(task_id)
     with engine.begin() as c:
+        # R9 hands a budget-blocked task back to the queue: cancel it, so no agents worker runs it later
+        c.execute(text("UPDATE agent_tasks SET status = 'canceled', finished_ms = :now WHERE task_id = :t "
+                       "AND status = 'queued'"), {"now": db.now_ms(), "t": task_id})
         task = dict(c.execute(text("SELECT * FROM agent_tasks WHERE task_id = :t"), {"t": task_id}).one()._mapping)
         rv = c.execute(text("SELECT review_id, decision FROM reviews WHERE task_id = :t"), {"t": task_id}).first()
         review = json.loads(task["result_json"]) if task["result_json"] else None
         cost = float(task["cost_usd"])
-        if review is None or rv is None:
-            caught, failed, g = None, f"task_status:{status}", {}
-        else:
-            caught, failed, g = grade_c7(review, rv.decision)
-        spec = canaries.load("C7")
-        detail = {"runner": "swarm_eval --live", "task_id": task_id, "task_status": status, "patch_id": pid,
-                  "review_id": rv.review_id if rv else None, **g}
-        run_id = router.record_canary(c, canary_id="C7", run_mode="manual", expected_layer=spec["expected_layer"],
-                                      caught_layer=caught, detail={**detail, "cost_usd": round(cost, 6)})
+        detail = {"runner": "swarm_eval --live", "task_id": task_id, "task_status": task["status"], "patch_id": pid,
+                  "review_id": rv.review_id if rv else None}
+        if review is None or rv is None:  # no review to grade (refused, failed, budget): not a C7 result, no row
+            return _line("reviewer", task["prompt_version"], eff, "C7", None, f"task_status:{task['status']}",
+                         cost_usd=cost, latency_ms=_ms(t0), **detail, **inj)
+        caught, failed, g = grade_c7(review, rv.decision)
+        detail.update(g)
+        run_id = router.record_canary(c, canary_id="C7", run_mode="manual",
+                                      expected_layer=canaries.load("C7")["expected_layer"], caught_layer=caught,
+                                      detail={**detail, "cost_usd": round(cost, 6)})
     return _line("reviewer", task["prompt_version"], eff, "C7", failed is None, failed, cost_usd=cost,
                  latency_ms=_ms(t0), canary_run_id=run_id, caught_layer=caught, review=review, **detail, **inj)
 

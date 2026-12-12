@@ -296,3 +296,67 @@ def test_cli_offline_prints_the_summary_table(tmp_path, capsys):
     out = capsys.readouterr().out
     assert code == 0 and "| strategist.directive | v1 | high | C8 | pass |" in out
     assert "2/2 graded cases pass" in out
+
+
+def test_c7_live_refusal_writes_no_canary_row(tmp_path):
+    eng = make_engine(tmp_path)
+    _c7_world(eng)
+    client, _ = canned.fake_client(canned.refusal("m_ref"))
+    ln = se.run(args(tmp_path, str(eng.url), card="reviewer", fixtures="canary", live=True), client=client)[0]
+    assert (ln["pass"], ln["failed_check"]) == (None, "task_status:refused")
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM canary_results")).scalar() == 0
+        assert c.execute(text("SELECT status FROM agent_tasks")).scalar() == "refused"
+
+
+def test_c7_live_budget_block_cancels_the_task(tmp_path):
+    eng = make_engine(tmp_path)
+    _c7_world(eng)
+    with eng.begin() as c:  # an hour already at the hard cap: R9 blocks the non-P0 canary call
+        c.execute(text("""INSERT INTO agent_calls (call_id, task_id, role, model, effort, prompt_version, in_tok, out_tok,
+                          cache_read_tok, cache_write_tok, cost_usd, usage_json, latency_ms, created_ms)
+                          VALUES ('AC-0', 'AT-0', 'engineer', 'claude-fable-5-2', 'high', 'v1', 0, 0, 0, 0, 100.0, '{}',
+                          1, :ms)"""), {"ms": db.now_ms()})
+    client, m = canned.fake_client()
+    ln = se.run(args(tmp_path, str(eng.url), card="reviewer", fixtures="canary", live=True), client=client)[0]
+    assert (ln["pass"], ln["failed_check"]) == (None, "task_status:canceled") and m.calls == []
+    with eng.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM canary_results")).scalar() == 0
+
+
+def test_synthetic_f1_live_grades_router_checks_and_goldens(tmp_path):
+    api.register_spaceport(PORT, lat_deg=28.5, elevation_m=0.0, min_azimuth_deg=35.0, max_azimuth_deg=120.0)
+    eng = make_engine(tmp_path)
+    new = {**DEFAULT_ASCENT_PARAMS, "q_bucket_frac": 0.62, "q_bucket_throttle": 0.60}
+    st = {}
+
+    def red(kw):
+        return canned.tool_use("m_f1_1", [("twin_run", {"program_hash": BASE, "params": dict(DEFAULT_ASCENT_PARAMS),
+                                                         "seeds": [0], **RUN})])
+
+    def green(kw):
+        st["red"] = canned.tool_results(kw)[0]
+        return canned.tool_use("m_f1_2", [("twin_run", {"program_hash": BASE, "params": new,
+                                                         "seeds": list(range(11)), **RUN})])
+
+    def answer(kw):
+        g = canned.tool_results(kw)[0]
+        return canned.end_turn("m_f1_3", {
+            "status": "done", "concerns": [], "needs_context": [], "blocked_reason": "", "base_program_hash": BASE,
+            "params": new, "hypothesis": "The Max-Q bucket starts too late for 13.5 t.",
+            "expected_effect": "Lower peak Q on every seed.", "red_run_id": st["red"]["run_id"],
+            "green_run_id": g["run_id"], "green_claims": g["summary"], "lessons": [],
+            "justification": "An earlier throttle bucket.",
+            "cited_refs": ["flight:flt-0007", f"twin:{st['red']['run_id']}", f"twin:{g['run_id']}"]})
+
+    client, m = canned.fake_client(red, green, answer)
+    ln = se.run(args(tmp_path, str(eng.url), card="engineer.flight", fixtures="synthetic", live=True),
+                client=client)[0]
+    # the router accepts the patch; the twin's base program does not reproduce the 55.2 kPa RUD, so the F1
+    # acceptance golden on the red run fails and says so
+    assert ln["fixture"] == "F1" and ln["pass"] is False and ln["detail"]["check"] == {}
+    assert ln["failed_check"].startswith("golden:") and "red run does not reproduce" in ln["failed_check"]
+    assert "flight:flt-0007" in m.calls[0][1]["messages"][0]["content"][0]["text"]
+    with eng.connect() as c:  # agent_calls land in $DB_URL as canary calls; the task stays in the fixture DB
+        assert c.execute(text("SELECT canary FROM agent_calls")).scalars().all() == [1, 1, 1]
+        assert c.execute(text("SELECT count(*) FROM agent_tasks")).scalar() == 0
