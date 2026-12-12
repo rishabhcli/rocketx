@@ -72,7 +72,7 @@ def test_create_batch_writes_actions_with_expected_prefixes(engine):
     batch(engine, "m:LM-H-1-0:mix:1", actions)          # idempotent
     assert q(engine, "SELECT status, canary, fencing_token FROM batches") == [("pending", 0, 1)]
     assert q(engine, "SELECT action_index, kind, expect_created_prefix FROM batch_actions ORDER BY action_index") == [
-        (0, "upload_flight_software", "gnc-"), (1, "build_assembly", "kit-"), (2, "launch_transit", "tr-")]
+        (0, "upload_flight_software", "gnc-"), (1, "build_assembly", "kit-"), (2, "launch_transit", "tr")]
 
 
 def test_batch_size_limits(engine):

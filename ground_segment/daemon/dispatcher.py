@@ -28,7 +28,7 @@ MAX_ACTIONS = 64
 
 # research/13 section 5.3 step 3 ([CONFIRM] the full list against live receipts)
 CREATED_PREFIX = {
-    "launch_transit": "tr-",
+    "launch_transit": "tr",          # live ids are trn-<n> (receipt 10:5022); fixtures use tr-<hex>
     "upload_flight_software": "gnc-",
     "upload_site_autonomy": "edge-",
     "register_blueprint": "bp-",

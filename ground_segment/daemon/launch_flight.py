@@ -302,16 +302,20 @@ def _awaiting_weather(mid, params, world, batches, has_kit) -> list:
     return steps
 
 
+# Live receipt 10:5022 (tick 4492): created_id "trn-42762" for an orbit-achieved launch; the fixtures used "tr-".
+TRANSIT_PREFIXES = ("tr-", "trn-")
+
+
 def _launch_outcome(mid, key, n, b, params) -> list:
     status = b["status"]
     if status == "confirmed":
         act = next((a for a in b["actions"] if a["kind"] == "launch_transit"), None)
         transit = (act or {}).get("created_id") or ""
-        if transit.startswith("tr-"):
+        if transit.startswith(TRANSIT_PREFIXES):
             return [Note({"transit_id": transit}),
                     Checkpoint("LAUNCHED", "launch_receipt", evidence_ref=b["evidence_ref"], idempotency_key=key,
                                detail={"transit_id": transit})]
-        msg = f"{key} confirmed without a tr- created_id"
+        msg = f"{key} confirmed without a transit created_id (tr-/trn-)"
         return [Note({"last_error": msg})] if params.get("last_error") != msg else []
     if status == "partial":           # the server refused the launch (receipt not ok): re-poll under a new key
         failures = int(params.get("launch_failures") or 0) + 1
