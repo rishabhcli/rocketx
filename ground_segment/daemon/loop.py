@@ -1,0 +1,82 @@
+"""The daemon's 1 Hz loop: hold the lease, correlate receipts, send pending batches (research/10 section 2.1).
+
+No HTTP happens unless DISPATCH_ENABLED=1 AND this process holds the 'daemon' lease. Receipt
+correlation and the admin route read and write only the DB.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import socket
+import threading
+import time
+
+import httpx
+from sqlalchemy.engine import Engine
+
+from ground_segment.common import db
+from ground_segment.daemon import receipts
+from ground_segment.daemon.admin import current_tick, make_app
+from ground_segment.daemon.dispatcher import Dispatcher
+
+log = logging.getLogger("daemon")
+
+LEASE_NAME = "daemon"
+LEASE_TTL_MS = 5000
+
+
+def holder_id(boot_ms: int | None = None) -> str:
+    return f"{socket.gethostname()}:{os.getpid()}:{boot_ms if boot_ms is not None else db.now_ms()}"
+
+
+class Daemon:
+    def __init__(self, engine: Engine, dispatcher: Dispatcher, holder: str):
+        self.engine = engine
+        self.dispatcher = dispatcher
+        self.holder = holder
+        self.fencing_token: int | None = None
+
+    def tick_once(self) -> dict:
+        with self.engine.begin() as c:
+            token = db.acquire_lease(c, LEASE_NAME, self.holder, ttl_ms=LEASE_TTL_MS)
+            tick = current_tick(c)
+        if token != self.fencing_token:
+            log.info("lease %s holder=%s fencing=%s", "acquired" if token is not None else "lost", self.holder, token)
+            self.fencing_token = token
+        if token is None:
+            return {"leader": False, "tick": tick}
+        with self.engine.begin() as c:
+            corr = receipts.correlate(c, tick)
+        sent = self.dispatcher.send_pending(tick, token)
+        return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "sent": sent}
+
+    def run_forever(self, period_s: float = 1.0) -> None:
+        while True:
+            started = time.monotonic()
+            try:
+                self.tick_once()
+            except Exception as e:  # one bad tick never stops the loop
+                log.exception("tick_failed error=%r", e)
+            time.sleep(max(0.0, period_s - (time.monotonic() - started)))
+
+
+def serve_admin(engine: Engine, listen: str) -> threading.Thread:
+    import uvicorn
+    host, _, port = listen.rpartition(":")
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise RuntimeError(f"ADMIN_LISTEN must be localhost, got {listen!r}")
+    server = uvicorn.Server(uvicorn.Config(make_app(engine), host=host, port=int(port), log_level="warning"))
+    t = threading.Thread(target=server.run, name="admin", daemon=True)
+    t.start()
+    return t
+
+
+def build(engine: Engine, api_url: str | None, token: str | None, dispatch_enabled: bool) -> Daemon:
+    http = None
+    if dispatch_enabled:
+        if not api_url or not token:
+            raise RuntimeError("DISPATCH_ENABLED=1 needs SPACERACE_API_URL and SPACERACE_API_TOKEN")
+        http = httpx.Client(base_url=api_url.rstrip("/"), timeout=20.0,
+                            headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "gzip",
+                                     "X-Spacerace-Source": "daemon"})
+    return Daemon(engine, Dispatcher(engine, http, dispatch_enabled=dispatch_enabled), holder_id())
