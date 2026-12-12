@@ -251,7 +251,7 @@ def _awaiting_weather(mid, params, world, batches, has_kit) -> list:
         shots = None
 
     action = _launch_action(params, world, flight, has_kit)
-    # The sweep starts as soon as the mission waits for weather (it takes minutes; research/10 section 2.1 step 12)
+    # The sweep starts as soon as the mission waits for weather (research/10 section 2.1 step 12), off the loop thread
     state = (live or {}).get("state")
     retry = state == "error" and tick is not None and tick - int(live.get("tick") or 0) >= go_poll.SWEEP_RETRY_TICKS
     if (state is None or retry) and go_poll.g2_passed(go) and flight is not None and shear is not None \

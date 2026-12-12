@@ -5,8 +5,8 @@ stand (G3), calibration (lock), weather (R6), policy (evaluate() on the launch b
 (R4/R5 headroom). Decision: any no_go -> no_go; otherwise any hold -> hold; otherwise go.
 
 Everything here is DB reads (load_facts), pure functions (stations, decide) or the one go_polls INSERT. The twin
-library work runs in a thread executor (SweepRunner) so the 1 Hz loop keeps ticking: the 50-seed live-shear sweep
-(minutes) starts on entering AWAITING_WEATHER, and the flight shots register at GO; the executor starts each job
+library work runs in a thread executor (SweepRunner) so the 1 Hz loop never waits on it: the 50-seed live-shear
+sweep starts on entering AWAITING_WEATHER, and the flight shots register at GO; the executor starts each job
 and a later tick's reducer reads its result from the world.
 """
 from __future__ import annotations
@@ -29,15 +29,14 @@ log = logging.getLogger("daemon.go_poll")
 STATIONS = ("lint", "twin", "sweep", "reviewer", "stand", "calibration", "weather", "policy", "budget")
 CLEARANCES = ("clear", "caution", "scrub")
 SWEEP_SEEDS = list(range(1, 51))      # the live-shear sweep: seeds 1-50 (research/13 sections 7.2, 10.2 G2)
-# A 50-seed sweep takes minutes (measured > 5 min on the dev laptop), so research/10 section 2.1 step 12 applies:
-# the sweep starts as soon as the mission enters AWAITING_WEATHER and its result is used at GO while it is valid.
-# It goes stale when the live shear has moved materially since it ran (max(1.0 m/s, 10% of the swept shear)),
-# when it is older than STALE_SWEEP_TICKS, or when the locked calibration changed; a stale sweep is re-run.
-# STALE_SWEEP_TICKS = 360 is 15 min at the live 2.5 s/tick: about 3x the measured sweep, so a finished sweep
-# is still usable when the weather clears, but a sweep from an earlier weather window is not.
+# The sweep starts as soon as the mission enters AWAITING_WEATHER (research/10 section 2.1 step 12 allows it; a
+# 50-seed sweep measured ~0.2 s, so this costs nothing) and its result is used at GO while it is valid. It goes
+# stale when the live shear has moved materially since it ran (max(1.0 m/s, 10% of the swept shear)), when it is
+# older than STALE_SWEEP_TICKS, or when the locked calibration changed; a stale sweep is simply re-run.
+# STALE_SWEEP_TICKS = 60 (2.5 min at the live 2.5 s/tick): sweeps are cheap, so the shots stay close to the launch.
 SHEAR_MATERIAL_MS = 1.0
 SHEAR_MATERIAL_FRAC = 0.10
-STALE_SWEEP_TICKS = 360
+STALE_SWEEP_TICKS = 60
 SWEEP_RETRY_TICKS = 10                # a sweep that raised is retried after this many ticks
 LONG_HOLD_TICKS = 60                  # hold or scrub longer than this -> the Strategist event (section 7.2)
 # [CONFIRM] whether launch_transit charges anything at the home pad. Fuel is bought in the fuel step, so the
@@ -296,7 +295,7 @@ def insert_poll(conn: Connection, mission_id: str, tick: int, row: GoPollRow) ->
 # ---- the live-shear sweep, off the loop thread -------------------------------------------------
 
 class SweepRunner:
-    """Background jobs per mission, off the 1 Hz loop thread: 'sweep' (the live-shear sweep, minutes) and 'shots'
+    """Background jobs per mission, off the 1 Hz loop thread: 'sweep' (the live-shear sweep) and 'shots'
     (registering the flight shots at GO, a few inserts). The reducer reads their status from the world."""
 
     def __init__(self, executor: Executor | None = None):
@@ -306,7 +305,7 @@ class SweepRunner:
 
     def _pool(self) -> Executor:
         if self._executor is None:
-            # 2 workers: a GO-time shot registration never queues behind another mission's multi-minute sweep
+            # 2 workers: a GO-time shot registration never queues behind another mission's sweep
             self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="go-sweep")
         return self._executor
 
