@@ -9,8 +9,8 @@ from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
 from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_program
-from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, Note, SqlWorkflows,
-                                            StandRequest, batch_view, params_of)
+from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, GoPoll, Note,
+                                            RecordUpload, SqlWorkflows, StandRequest, batch_view, params_of)
 
 log = logging.getLogger("daemon.executor")
 
@@ -18,14 +18,16 @@ REDUCERS = {"launch_mission": launch_mission.advance, "qualify_program": qualify
 
 
 def _programs(conn: Connection) -> list[dict]:
-    rows = conn.execute(text("SELECT program_hash, mode, status, envelope_json FROM programs")).mappings().all()
+    rows = conn.execute(text("SELECT program_hash, mode, phase, name, source_text, status, envelope_json, created_ms "
+                             "FROM programs ORDER BY created_ms, program_hash")).mappings().all()
     out = []
     for r in rows:
         try:
             env = json.loads(r["envelope_json"] or "{}")
         except ValueError:
             env = {}
-        out.append({"hash": r["program_hash"], "mode": r["mode"], "status": r["status"], "envelope": env})
+        out.append({"hash": r["program_hash"], "mode": r["mode"], "status": r["status"], "envelope": env,
+                    "phase": r["phase"], "name": r["name"], "source": r["source_text"]})
     return out
 
 
@@ -51,6 +53,14 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
         unreleased.append("site")
     w["programs_released"] = not unreleased
     w["unreleased_programs"] = unreleased
+    # The newest released programs are what FUELED uploads (research/13 section 7.2)
+    rel_flights = [p for p in flights if p["status"] == "released"]
+    rel_sites = [p for p in sites if p["status"] == "released"]
+    w["flight_program"] = rel_flights[-1] if rel_flights else None
+    w["site_program"] = rel_sites[-1] if rel_sites else None
+    w["uploads"] = {r[0]: r[1] for r in conn.execute(text("SELECT program_hash, program_id FROM program_uploads"))}
+    if mission["state"] == "AWAITING_WEATHER":
+        w.update(go_facts(conn, params.get("flight_program_hash")))
 
     vehicle = params.get("vehicle_assembly_id")
     if not vehicle and params.get("spaceport_id"):
@@ -69,6 +79,27 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
           AND created_ms < :c AND state NOT IN ('COMPLETE', 'OPERATING', 'FAILED') LIMIT 1"""),
         {"m": mission["mission_id"], "c": mission["created_ms"]}).first() is not None
     return w
+
+
+def go_facts(conn: Connection, program_hash: str | None) -> dict:
+    """DB facts the GO poll stations vote on: qual gates of the bound flight program, live shear."""
+    gates: dict = {}
+    for r in conn.execute(text("""SELECT qual_id, gate, scenario, passed FROM qual_results
+                                  WHERE program_hash = :h AND status = 'done' ORDER BY created_ms, qual_id"""),
+                          {"h": program_hash}).mappings():
+        if r["gate"] == "G3":
+            if r["scenario"] == "weather_go":
+                continue
+            g = gates.setdefault("G3", {"passed": True, "ref": None})
+            g["passed"] = g["passed"] and bool(r["passed"])
+            g["ref"] = f"qual:{r['qual_id']}"
+        else:
+            gates[r["gate"]] = {"passed": bool(r["passed"]), "ref": f"qual:{r['qual_id']}"}
+    shear = conn.execute(text("SELECT home_wind_shear_ms FROM telemetry ORDER BY stream_epoch DESC, tick DESC "
+                              "LIMIT 1")).scalar()
+    cal = conn.execute(text("SELECT calibration_id FROM twin_calibrations WHERE verdict = 'locked' "
+                            "ORDER BY locked_ms DESC LIMIT 1")).scalar()
+    return {"gates": gates, "live_shear_ms": None if shear is None else float(shear), "locked_calibration_id": cal}
 
 
 def start_qualifications(conn: Connection, wf: SqlWorkflows, tick: int) -> list[str]:
@@ -176,6 +207,21 @@ class Executor:
                 self.stand_requests.append({"mission_id": m["mission_id"], "kind": s.kind, "label": s.label,
                                             "body": s.body, "program_hash": s.program_hash, "tick": tick,
                                             "fencing_token": fencing})
+            elif isinstance(s, RecordUpload):
+                conn.execute(text("""
+                    INSERT INTO program_uploads (program_hash, program_id, upload_kind, phase, receipt_ref, uploaded_tick)
+                    VALUES (:h, :id, :k, :ph, :r, :tick) ON CONFLICT (program_hash) DO NOTHING"""),
+                    {"h": s.program_hash, "id": s.program_id, "k": s.upload_kind, "ph": s.phase, "r": s.receipt_ref,
+                     "tick": tick})
+            elif isinstance(s, GoPoll):
+                poll_id = f"GP-{db.next_counter(conn, 'GP')}"
+                conn.execute(text("""
+                    INSERT INTO go_polls (poll_id, mission_id, tick, decision, votes_json, prediction_ids_json,
+                      weather_clearance, live_shear_ms, created_ms)
+                    VALUES (:p, :m, :tick, :d, :v, '[]', :wc, :sh, :t)"""),
+                    {"p": poll_id, "m": m["mission_id"], "tick": tick, "d": s.decision, "v": db.dumps_json(s.votes),
+                     "wc": s.weather_clearance, "sh": s.live_shear_ms, "t": db.now_ms()})
+                log.info("go_poll mission=%s poll=%s decision=%s", m["mission_id"], poll_id, s.decision)
             elif isinstance(s, Batch):
                 dispatcher.create_batch(conn, s.key, s.actions, step=s.step, attempt=s.attempt,
                                         fencing_token=fencing, mission_id=m["mission_id"])

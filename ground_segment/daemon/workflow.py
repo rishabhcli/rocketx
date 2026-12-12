@@ -75,6 +75,25 @@ class StandRequest:
 
 
 @dataclass
+class RecordUpload:
+    """A program_uploads row from an upload receipt (gnc-* / edge-*)."""
+    program_hash: str
+    program_id: str
+    upload_kind: str
+    phase: str | None
+    receipt_ref: str
+
+
+@dataclass
+class GoPoll:
+    """A go_polls row; reducers emit one only when the decision changes (research/13 section 7.2)."""
+    decision: str
+    votes: list[dict]
+    weather_clearance: str
+    live_shear_ms: float | None = None
+
+
+@dataclass
 class Timer:
     fire_tick: int
     signal_name: str
