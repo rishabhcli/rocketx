@@ -78,21 +78,29 @@ class FakeMessages:
         self.responses = list(responses)
         self.calls: list[tuple[str, dict]] = []
 
-    def _next(self):
+    def _next(self, kw):
         r = self.responses.pop(0)
+        if callable(r):  # a scripted model: builds its reply from the request (e.g. copies tool results)
+            r = r(kw)
         if isinstance(r, Exception):
             raise r
         return BetaMessage.model_validate(r)
 
     def create(self, **kw):
         self.calls.append(("create", copy.deepcopy(kw)))
-        return self._next()
+        return self._next(kw)
 
     def stream(self, **kw):
         self.calls.append(("stream", copy.deepcopy(kw)))
-        return _Stream(self._next())
+        return _Stream(self._next(kw))
 
 
 def fake_client(*responses):
     m = FakeMessages(responses)
     return SimpleNamespace(beta=SimpleNamespace(messages=m)), m
+
+
+def tool_results(kw) -> list[dict]:
+    """The tool_result payloads in the request's last user turn, parsed."""
+    last = kw["messages"][-1]
+    return [json.loads(b["content"]) for b in last["content"] if isinstance(b, dict) and b.get("type") == "tool_result"]

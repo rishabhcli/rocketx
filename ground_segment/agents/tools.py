@@ -28,7 +28,10 @@ TOOLSETS: dict[str, tuple[str, ...]] = {
 }
 RESULT_MAX_BYTES = 8000
 TIMEOUT_S = {"twin_run": 60.0, "site_twin_run": 60.0, "twin_replay": 30.0}
-SEED_CAP = {"reviewer": 5}          # engineers: 10
+# research/14 §5.1 says 10 seeds per call for engineers, but §3.3 step 4 asks for the failing seed plus seeds 1-10
+# and the router needs a green run of >= 11 seeds; engineers get 11 (logged in docs/CHANGES.md).
+SEED_CAP = {"reviewer": 5}
+ENGINEER_SEED_CAP = 11
 SCENARIO_CAP = {"reviewer": 2}      # engineers: 7
 PROFILE_EVERY_S = 20.0
 DIFF_SAMPLE_EVERY_S = 30.0
@@ -99,7 +102,7 @@ class ToolLayer:
     # ---- input checks (research/14 §5.1) ---------------------------------------------------------
 
     def _check_seeds(self, seeds: list) -> list[int]:
-        cap = SEED_CAP.get(self.role, 10)
+        cap = SEED_CAP.get(self.role, ENGINEER_SEED_CAP)
         if not seeds:
             raise ToolError("invalid_argument", "seeds must list at least one seed")
         if len(seeds) > cap:

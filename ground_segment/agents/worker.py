@@ -21,7 +21,7 @@ from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
 
-from . import cards, digest, tools
+from . import cards, digest, prompt_assembly, tools
 from .gateway import Gateway, GatewayResult
 from .router import Router
 from .spawner import Spawner, current_tick
@@ -121,7 +121,7 @@ class Worker:
         common = dict(task_id=task_id, role=task["role"], prompt_id=task["prompt_id"],
                       prompt_version=task["prompt_version"], model=task["model"], effort=task["effort"],
                       system_blocks=[{"type": "text", "text": prompt.system_text}],
-                      messages=[{"role": "user", "content": [{"type": "text", "text": digest_text}]}],
+                      messages=self._messages(task, card, digest_text, brief.get("inputs", {})),
                       schema=json.loads(prompt.schema_json), max_tokens=card.max_tokens,
                       priority=int(task["priority"]), canary=int(task["canary"]))
         toolset = (self.toolsets(task["prompt_id"], task) if callable(self.toolsets)
@@ -132,6 +132,26 @@ class Worker:
         else:
             result = self.gateway.complete_structured(**common)
         return self._finish(task_id, task["role"], result)
+
+    def _messages(self, task: dict, card: cards.Card, digest_text: str, inputs: dict) -> list[dict]:
+        """research/14 §6: round 2 continues the parent's conversation with one findings turn; round 3 is a fresh
+        conversation with the per-message xhigh effort message after its first user turn (§1.1.1 c)."""
+        first = [{"role": "user", "content": [{"type": "text", "text": digest_text}]}]
+        n = int(task.get("fix_round") or 1)
+        if not card.looping or n < 2:
+            return first
+        if n == 2 and task.get("parent_task_id"):
+            with self.engine.connect() as c:
+                tr = c.execute(text("SELECT transcript_json FROM agent_tasks WHERE task_id = :t"),
+                               {"t": task["parent_task_id"]}).scalar()
+            hist = json.loads(tr) if tr else []
+            if hist and hist[-1].get("role") == "assistant":
+                schema_name = prompt_assembly.SPECS[task["prompt_id"]].schema_name
+                turn = (f'<findings round="{n - 1}">\n{inputs.get("findings", "")}\n</findings>\n'
+                        f"Produce a new {schema_name} that addresses these findings.")
+                return hist + [{"role": "user", "content": [{"type": "text", "text": turn}]}]
+            return first
+        return first + [{"role": "system", "content": [], "output_config": {"effort": "xhigh"}}]
 
     def _finish(self, task_id: str, role: str, result: GatewayResult) -> str:
         now = self.clock()
@@ -200,6 +220,7 @@ async def run(engine: Engine, gateway: Gateway, *, n_workers: int = cards.GLOBAL
             if now - last["sweep"] >= 5.0:
                 spawner.sweep_expired(c)
                 spawner.expire_stale(c, tick=cur[1])
+                router.housekeeping_5s(c, tick=cur[1])
                 last["sweep"] = now
             if now - last["hk"] >= 60.0:
                 router.housekeeping(c, tick=cur[1])

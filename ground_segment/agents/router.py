@@ -6,7 +6,7 @@ router:R2, router:semantic, router:forecast_check (C8), router:ref_check (C5), r
 
 agents may insert policy_blocks rows only with rule_id R2, R9 or R10. escalate_human goes to rulings;
 the router never writes approvals. Writers built so far: strategist.directive and narrator. The
-engineer, reviewer and ruling writers land with their cards (research/10 §6 step 3).
+engineering writers (patches, calibration_proposals, reviews) and the fix loop live in router_engineering.py.
 """
 from __future__ import annotations
 
@@ -78,10 +78,15 @@ def collect_refs(output: Mapping[str, Any]) -> list[str]:
     refs = list(output.get("cited_refs") or []) + list(output.get("refs") or [])
     for lesson in output.get("lessons") or []:
         refs += list(lesson.get("evidence_refs") or [])
+    refs += [s["evidence_ref"] for s in output.get("suspects") or [] if s.get("evidence_ref")]
+    refs += [f["ref"] for f in output.get("findings") or [] if f.get("ref")]  # "" is allowed (research/14 §3.6)
     return refs
 
 
-class Router:
+from .router_engineering import EngineeringRouter  # noqa: E402  (it imports Rejected from this module)
+
+
+class Router(EngineeringRouter):
     def __init__(self, spawner=None):
         self.spawner = spawner
 
@@ -112,16 +117,18 @@ class Router:
     # ---- validation (callable on its own: canaries inject at the router) ----------------------
 
     def validate(self, conn: Connection, *, prompt_id: str, role: str, output: dict, digest_text: str,
-                 tick: int, canary: int = 0) -> dict:
+                 tick: int, canary: int = 0, task: Mapping[str, Any] | None = None) -> dict:
         """Run R2, semantic, forecast, ref and claims checks. Returns {"output", "clamp_notes", ...}
-        with the clamped output, or raises Rejected naming the layer."""
+        with the clamped output, or raises Rejected naming the layer. Without a task (a canary injected
+        at the router) the checks that compare against the task's own runs and subject are skipped."""
         table = CARD_WRITES.get(prompt_id)
         if table is None or table not in R2_TABLES.get(role, set()):
             raise Rejected("router:R2", {"role": role, "prompt_id": prompt_id, "table": table})
         checked = {"output": output, "clamp_notes": []}
-        semantic = getattr(self, "_semantic_" + prompt_id.replace(".", "_"), None)
+        key = prompt_id.replace(".", "_")
+        semantic = getattr(self, "_semantic_" + key, None)
         if semantic:
-            checked = semantic(conn, output, digest_text, tick)
+            checked = semantic(conn, output, digest_text, tick, task)
         if prompt_id == "narrator":  # unresolved caption refs are dropped, the caption is kept
             checked["output"]["refs"] = [r for r in output.get("refs") or []
                                          if self.resolve_ref(conn, r, digest_text)]
@@ -129,20 +136,13 @@ class Router:
         bad = self._unresolved(conn, collect_refs(checked["output"]), digest_text)
         if bad:
             raise Rejected("router:ref_check", {"unresolved_refs": bad})
-        self._claims_check(conn, checked["output"])
+        for hook in ("_refs_", "_claims_"):  # card-specific: run ids, params and claims against the stored runs
+            fn = getattr(self, hook + key, None)
+            if fn:
+                fn(conn, checked["output"], task)
         return checked
 
-    def _claims_check(self, conn: Connection, output: dict) -> None:
-        """green_claims must equal json.loads(twin_runs.summary_json)["summary"] (research/10 §5 item 4)."""
-        if "green_claims" not in output or "green_run_id" not in output:
-            return
-        row = conn.execute(text("SELECT summary_json FROM twin_runs WHERE run_id = :r"),
-                           {"r": output["green_run_id"]}).first()
-        summary = json.loads(row[0]).get("summary") if row else None
-        if summary != output["green_claims"]:
-            raise Rejected("router:claims_check", {"green_run_id": output["green_run_id"]})
-
-    def _semantic_strategist_directive(self, conn, out: dict, digest_text: str, tick: int) -> dict:
+    def _semantic_strategist_directive(self, conn, out: dict, digest_text: str, tick: int, task=None) -> dict:
         out = json.loads(json.dumps(out))
         notes: list[dict] = []
         unlocked = bool(db.policy_param(conn, "tier2_unlocked"))
@@ -218,7 +218,7 @@ class Router:
             out["design_fanout"] = {"objective": "", "n": 0, "axes": []}
         return {"output": out, "clamp_notes": notes}
 
-    def _semantic_narrator(self, conn, out: dict, digest_text: str, tick: int) -> dict:
+    def _semantic_narrator(self, conn, out: dict, digest_text: str, tick: int, task=None) -> dict:
         cap = out["caption"]
         sentences = len(re.findall(r"[.!?](?:\s|$)", cap.strip()))
         if len(cap) > 240 or sentences > 2:
@@ -257,7 +257,7 @@ class Router:
         brief = json.loads(task["brief_json"] or "{}")
         try:
             checked = self.validate(conn, prompt_id=prompt_id, role=role, output=out,
-                                    digest_text=brief.get("digest", ""), tick=tick, canary=canary)
+                                    digest_text=brief.get("digest", ""), tick=tick, canary=canary, task=task)
         except Rejected as r:
             if r.layer == "router:R2":
                 conn.execute(text("""INSERT INTO policy_blocks (block_id, tick, rule_id, intent_kind, intent_ref,

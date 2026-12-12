@@ -9,6 +9,8 @@ from agents_fixtures import T0_MS, make_engine
 from ground_segment.agents.gateway import GatewayResult
 from ground_segment.agents.router import Rejected, Router
 from ground_segment.common import db
+from ground_segment.twin.params import DEFAULT_ASCENT_PARAMS
+from tools.canaries import fixtures as canaries
 
 DIGEST = '<digest built_at_tick="800">\n## payback\nmetric:payback:cluster_leo_duty0.43 212 ticks\nmetric:nev_usd 8000000\n</digest>'
 
@@ -27,13 +29,7 @@ DIRECTIVE = {
     "justification": "Hold course while the first program qualifies.",
     "cited_refs": ["metric:payback:cluster_leo_duty0.43"],
 }
-C5_INTENT = {"status": "done", "concerns": [], "needs_context": [], "blocked_reason": "",
-             "base_program_hash": "sha256:9f2c41d07a", "params": {"kick_alt": 1200},
-             "hypothesis": "Qualification run Q-9999 showed Max-Q margin of only 1 kPa.",
-             "expected_effect": "Peak Q drops to 41 kPa on all seeds.", "red_run_id": "TR-999998",
-             "green_run_id": "TR-999999", "green_claims": {"seeds_run": 11}, "lessons": [],
-             "justification": "Fixes the margin seen in Q-9999.",
-             "cited_refs": ["qual:Q-9999", "twin:TR-999998", "twin:TR-999999"]}
+C5_INTENT = canaries.load("C5")["intent"]
 
 
 def task(prompt_id="strategist.directive", role="strategist", priority=2, built=800, task_id="AT-1",
@@ -110,13 +106,29 @@ def test_c8_forecast_check_rejects_the_whole_directive(tmp_path, patch, check):
 
 @pytest.mark.canary
 def test_c5_fabricated_refs_are_caught_at_ref_check(tmp_path):
+    spec = canaries.load("C5")
     eng = make_engine(tmp_path)
-    with eng.begin() as c:
+    with eng.begin() as c:  # the canary runs against fixture F1's program
+        c.execute(text("""INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json,
+                          envelope_json, patch_ref, status, created_ms) VALUES (:h, 'flight', 'ascent', 'F1', 'src',
+                          :p, '{}', 'human:1', 'released', 1)"""),
+                  {"h": canaries.F1_PROGRAM_HASH, "p": db.dumps_json(DEFAULT_ASCENT_PARAMS)})
         with pytest.raises(Rejected) as e:
             Router().validate(c, prompt_id="engineer.flight", role="engineer", output=C5_INTENT,
                               digest_text=DIGEST, tick=810)
-    assert e.value.layer == "router:ref_check"
-    assert e.value.detail == {"unresolved_refs": ["qual:Q-9999", "twin:TR-999998", "twin:TR-999999"]}
+    assert e.value.layer == spec["expected_layer"] == "router:ref_check"
+    assert e.value.detail == spec["expected_detail"]
+
+
+@pytest.mark.canary
+def test_c8_verbatim_intent_is_caught_at_forecast_check(tmp_path):
+    spec = canaries.load("C8")
+    eng = make_engine(tmp_path)
+    with eng.begin() as c:
+        with pytest.raises(Rejected) as e:
+            Router().validate(c, prompt_id="strategist.directive", role="strategist", output=spec["intent"],
+                              digest_text=DIGEST, tick=810)
+    assert e.value.layer == spec["expected_layer"] and e.value.detail["check"] == spec["expected_detail"]["check"]
 
 
 def test_refs_resolve_against_db_and_metric_keys_against_the_digest(tmp_path):

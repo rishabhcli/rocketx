@@ -64,6 +64,7 @@ class GatewayResult:
     message_id: str | None = None
     tool_calls: int = 0
     calls: int = 0
+    error: str | None = None        # exception type name on api_error
 
 
 def build_request(card: cards.Card, *, model: str, effort: str, system_blocks: list[dict], messages: list[dict],
@@ -163,6 +164,11 @@ class Gateway:
                                tool_choice={"type": "none"} if force_final else None)
             msg = self._call(card, kw, ctx, res)
             if msg is None:
+                if res.error == "BadRequestError" and any(m.get("role") == "system" for m in msgs):
+                    # research/14 §1.1.1 c: drop the per-message effort and keep high; never change top-level effort
+                    _log("mid_effort_dropped", task_id=task_id)
+                    msgs = [m for m in msgs if m.get("role") != "system"]
+                    continue
                 res.transcript = msgs
                 return res  # api_error, already recorded
             prev = res.message_id = msg.id
@@ -224,7 +230,7 @@ class Gateway:
             latency = int((time.monotonic() - t0) * 1000)
             _log("api_error", task_id=ctx["task_id"], error=type(e).__name__,
                  status_code=getattr(e, "status_code", None))
-            res.status, res.stop_reason = "api_error", "api_error"
+            res.status, res.stop_reason, res.error = "api_error", "api_error", type(e).__name__
             res.calls += 1
             self._record(ctx, served_model=None, request_id=getattr(e, "request_id", None), stop_reason="api_error",
                          refusal_category=None, cost=pricing.Cost(), usage_json={}, tool_calls=0, latency_ms=latency)

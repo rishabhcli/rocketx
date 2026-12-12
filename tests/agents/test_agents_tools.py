@@ -68,7 +68,7 @@ def test_twin_run_with_new_params_records_the_new_program_hash(eng):
 
 @pytest.mark.parametrize("role,args,code,needle", [
     ("engineer", {"params": {**DEFAULT_ASCENT_PARAMS, "q_bucket_frac": 0.9}}, "out_of_bounds", "q_bucket_frac"),
-    ("engineer", {"seeds": list(range(11))}, "out_of_bounds", "seeds"),
+    ("engineer", {"seeds": list(range(12))}, "out_of_bounds", "at most 11"),
     ("reviewer", {"seeds": [0, 11, 12, 13, 14, 15]}, "out_of_bounds", "at most 5"),
     ("engineer", {"seeds": [10000]}, "out_of_bounds", "0-9999"),
     ("engineer", {"seeds": []}, "invalid_argument", "seeds"),
