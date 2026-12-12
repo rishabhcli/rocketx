@@ -130,3 +130,30 @@ def test_economy_route_is_served_without_secrets(client, engine):
     r = client.get("/economy")
     assert r.status_code == 200 and isinstance(r.json(), dict)
     assert not SECRET.search(r.text)
+
+
+# ---- Catherine's CP1 handoff (S1 -> S5) -----------------------------------------
+
+def test_no_daemon_yet_fresh_packets_are_healthy(client, engine):
+    """Until the daemon first writes its lease row (CP3), healthy = fresh packets only."""
+    _packets(engine, 6, 525, 480, age_ms=900)
+    body = client.get("/status").json()
+    assert body["healthy"] is True
+    assert body["lease"] == {"holder": "", "fencing_token": 0, "expires_in_s": 0.0}
+
+
+def test_no_daemon_yet_stale_packets_are_not_healthy(client, engine):
+    _packets(engine, 6, 525, 480, age_ms=11_000)
+    assert client.get("/status").json()["healthy"] is False
+
+
+def test_packet_age_uses_newest_received_ms_in_current_epoch(client, engine):
+    """Age comes from stream_packets.received_ms (ticks are 2.5 s live), not the cursor's updated_ms."""
+    with engine.begin() as c:
+        db.advance_cursor(c, 6, 525, 480, at_ms=NOW - 30_000)          # cursor row written long ago
+        for seq, age in ((524, 4000), (525, 1500)):
+            c.execute(text("INSERT INTO stream_packets (stream_epoch, seq, tick, kind, payload_json, received_ms, source) "
+                           "VALUES (6, :s, 480, 'telemetry_pulse', '{}', :r, 'ws')"), {"s": seq, "r": NOW - age})
+        c.execute(text("INSERT INTO stream_packets (stream_epoch, seq, tick, kind, payload_json, received_ms, source) "
+                       "VALUES (5, 999, 470, 'telemetry_pulse', '{}', :r, 'ws')"), {"r": NOW - 100})   # older epoch
+    assert client.get("/status").json()["last_packet_age_s"] == pytest.approx(1.5)

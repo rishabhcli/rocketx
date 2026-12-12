@@ -300,3 +300,17 @@ def test_main_exits_nonzero_without_config(monkeypatch):
     monkeypatch.delenv("SPACERACE_API_TOKEN", raising=False)
     monkeypatch.delenv("SPACERACE_API_URL", raising=False)
     assert m.main([]) != 0
+
+
+def test_boot_with_existing_epoch_reset_and_evicted_rows_takes_exactly_one_compact(env):
+    """Catherine's live first boot: epoch 6, after_seq 0, one epoch_reset + one evicted row already present."""
+    engine, server, clock, world = env
+    for gid, reason in (("gap-1", "epoch_reset"), ("gap-2", "evicted")):
+        with engine.begin() as c:
+            c.execute(text("""INSERT INTO stream_gaps (gap_id, stream_epoch, after_seq, reason, detail_json, detected_ms)
+                              VALUES (:g, 6, 0, :r, '{}', 1)"""), {"g": gid, "r": reason})
+    for t in range(480, 600):
+        set_tick(engine, server, t)
+        clock.t += 5
+        world.step()
+    assert server.count("/v1/company/telemetry") == 1

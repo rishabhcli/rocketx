@@ -51,11 +51,21 @@ def _rows(c, sql: str, **binds):
 
 
 def _cursor(c, now: int) -> dict:
-    row = c.execute(text("SELECT stream_epoch, last_seq, last_tick, updated_ms FROM stream_cursor WHERE id = 1")).first()
-    if row is None or not row.updated_ms:
+    """Cursor from stream_cursor; packet age from the newest received_ms in the current epoch.
+
+    Age uses received_ms, not ticks: one tick is 2.5 s on the live server (S1 handoff).
+    """
+    row = c.execute(text("SELECT stream_epoch, last_seq, last_tick FROM stream_cursor WHERE id = 1")).first()
+    if row is None:
         return {"stream_epoch": 0, "last_seq": 0, "last_tick": 0, "last_packet_age_s": None}
+    newest = c.execute(text("SELECT max(received_ms) FROM stream_packets WHERE stream_epoch = :e"),
+                       {"e": row.stream_epoch}).scalar()
     return {"stream_epoch": int(row.stream_epoch), "last_seq": int(row.last_seq), "last_tick": int(row.last_tick),
-            "last_packet_age_s": max(0.0, (now - int(row.updated_ms)) / 1000.0)}
+            "last_packet_age_s": None if newest is None else max(0.0, (now - int(newest)) / 1000.0)}
+
+
+def _lease_exists(c) -> bool:
+    return c.execute(text("SELECT 1 FROM lease WHERE lease_name = :n"), {"n": LEASE_NAME}).first() is not None
 
 
 def _lease(c, now: int) -> dict:
@@ -286,6 +296,7 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
     with engine.connect() as c:
         cur = _cursor(c, now)
         lease = _lease(c, now)
+        daemon_started = _lease_exists(c)
         missions = _missions(c)
         body = {
             **cur,
@@ -297,7 +308,11 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
             "go_poll": _go_poll(c), "chaos": _chaos(c), "generated_ms": now,
         }
     age = cur["last_packet_age_s"]
-    body["healthy"] = age is not None and age < HEALTHY_MAX_PACKET_AGE_S and lease["expires_in_s"] > 0
+    # Until the daemon first writes its lease row (CP3), healthy means fresh packets only; the lease
+    # block then reads holder "" (research/13 section 11 requires the object, so it is never null).
+    # Once the row exists, an expired lease makes us unhealthy. See docs/CHANGES.md.
+    lease_ok = lease["expires_in_s"] > 0 if daemon_started else True
+    body["healthy"] = age is not None and age < HEALTHY_MAX_PACKET_AGE_S and lease_ok
     if age is None:
         body["last_packet_age_s"] = -1.0   # no packet yet; the contract wants a number
     return body
