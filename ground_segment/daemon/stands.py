@@ -151,5 +151,18 @@ def outcome_passed(kind: str, run: dict) -> bool | None:
     outcome = str(res.get("outcome", "")).lower()
     if kind == "flight":
         return outcome == "success"
+    return site_survived(res)
+
+
+SITE_MIN_HEALTH = 0.90
+
+
+def site_survived(res: dict) -> bool:
+    """research/13 section 7.1 site pass. Live autonomy responses (SR-6) carry `survived` (bool), `final_health`
+    and `vm_fault` and no `outcome`/`min_health`; the older documented shape is still accepted."""
+    if "survived" in res:
+        health = res.get("final_health")
+        return (res.get("survived") is True and not res.get("vm_fault")
+                and isinstance(health, (int, float)) and float(health) >= SITE_MIN_HEALTH)
     health = res.get("min_health")
-    return outcome == "survived" and health is not None and float(health) >= 0.90
+    return str(res.get("outcome", "")).lower() == "survived" and health is not None and float(health) >= SITE_MIN_HEALTH
