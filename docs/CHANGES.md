@@ -25,3 +25,8 @@ One line per change. Format: `date time · who · change · contract home`.
 - `requirements.txt` pins are what PyPI resolved on 2026-12-12; no Friday wheel pins were in the repo. Replace if the vendor folder differs.
 - tests/test_bootstrap.py passes on SQLite and on local Postgres 16 (Homebrew). `docker build --platform linux/amd64` image boots all six children with /healthz ok.
 - `schema.sql` regenerated from this repo's research/13; table SQL and policy seed are identical to the earlier copy (only comments changed).
+
+## Proposed (needs standup agreement)
+
+- PROPOSED · S1 · autonomy levels for R3 and the Tier 2 gate, plus infra-first desk rules · research/13 §8.1 R3, research/06 §7 · docs/proposals/R3-autonomy.md. Code is merged behind `autonomy_level = 0` (today's behaviour); `policy_params` gains the row `autonomy_level` (0..2, human-set).
+- Desk RFP floor margin aligned to plan_math (0.15, was 0.10). tests/test_economy_consistency.py keeps desk and economy formulas equal.

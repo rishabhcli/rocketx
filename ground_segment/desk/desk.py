@@ -36,6 +36,8 @@ class TickResult:
     trace: list[dict] = field(default_factory=list)
     # Called Shots (research/15): PredictionLedger.register(**shot) for each, insert-only.
     shots: list[dict] = field(default_factory=list)
+    # State the daemon must persist (the desk itself writes no tables), e.g. a new pnl baseline.
+    book_updates: dict = field(default_factory=dict)
 
 
 def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
@@ -73,6 +75,19 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
     # Housekeeping first. Halt, drawdown stop and endgame pull everything so escrow
     # returns to cash (R1 safe-hold, research/02 7); those cancels always go out.
     stop = risk.desk_stopped(cfg, book)
+    if stop and stop.startswith("drawdown"):
+        # Hands-off (autonomy level 2): one automatic restart after a cool-off, at half limits.
+        from ..common import autonomy
+        dec = autonomy.decide("desk_resume", {"drawdown_count": book.drawdown_count,
+                                              "ticks_since_stop": book.ticks_since_stop}, cfg.autonomy_level)
+        if dec.outcome == "approve":
+            book.pnl_baseline_usd = book.desk_pnl_usd
+            res.book_updates["pnl_baseline_usd"] = book.desk_pnl_usd
+            res.trace.append({"tick": ctx.tick, "event": "desk_resumed", "decided_by": dec.decided_by,
+                              "why": dec.reason})
+            stop = None
+        else:
+            res.trace.append({"tick": ctx.tick, "event": "desk_resume_refused", "why": dec.reason})
     if stop or ctx.endgame:
         cancels = executor.cancel_all(our_orders or [])
     elif mission_pending:
@@ -102,7 +117,9 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
 
     # Playbook -> risk gate -> executor
     queued = 0
-    items = [] if stop else [(sig, it) for sig in res.signals for it in react(sig, ctx)]
+    reacted = [(sig, it) for sig in res.signals for it in react(sig, ctx)]
+    # A drawdown stops trading, never mission supply or export revenue.
+    items = [(sg, it) for sg, it in reacted if not stop or getattr(it, "mission_id", None)]
     items += [(it.signal, it) for it in scheduled(ctx)]
     for sig, item in items:
             if isinstance(item, Escalation):
@@ -120,8 +137,13 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
                     res.blocked.append((item, "endgame: no new buys"))
                     continue
                 action["quantity"] = executor.jitter_qty(action["quantity"], rng)
-                chk = risk.check_order(cfg, book, action["node_id"], action["commodity"],
-                                       action["side"], action["limit_price"], action["quantity"])
+                if item.mission_id:
+                    need = ctx.mission_needs[(action["node_id"], action["commodity"])]
+                    notional = action["limit_price"] * action["quantity"] * 1.005
+                    chk = risk.check_mission_buy(cfg, book, notional, need.budget_left_usd)
+                else:
+                    chk = risk.check_order(cfg, book, action["node_id"], action["commodity"],
+                                           action["side"], action["limit_price"], action["quantity"])
             elif item.kind == "submit_rfp_bid":
                 cost = ctx.rfp_costs.get(action["rfp_id"], (0.0, 1.0))[0]
                 chk = risk.check_rfp(cfg, book, action["ask_payout"], cost, ctx.vehicle_free)
@@ -140,13 +162,22 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
             batch = executor.build_batch(item.play, sig.subject, ctx.tick, [action])
             res.batches.append(batch)
             queued += 1
-            _book_it(book, action, ctx)
+            if item.mission_id:
+                need = ctx.mission_needs[(action["node_id"], action["commodity"])]
+                n = action["limit_price"] * action["quantity"] * 1.005
+                need.qty_t -= action["quantity"]
+                need.budget_left_usd -= n
+                book.liquid_cash -= n
+                book.committed_usd -= n          # spent from the mission's own budget
+                book.resting_orders += 1
+            else:
+                _book_it(book, action, ctx)
             shot = _shot(action, ctx, best, batch["idempotency_key"])
             if shot:
                 res.shots.append(shot)
             res.trace.append({"tick": ctx.tick, "signal": sig.kind, "subject": sig.subject,
                               "play": item.play, "action": action, "why": item.rationale[:280],
-                              "key": batch["idempotency_key"]})
+                              "key": batch["idempotency_key"], "mission_id": item.mission_id})
     return res
 
 

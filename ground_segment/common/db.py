@@ -98,6 +98,7 @@ def apply_schema(engine: Engine) -> int:
     return len(stmts)
 
 
+# research/13 8.1 defaults, plus autonomy_level (PROPOSED: docs/proposals/R3-autonomy.md; 0 = today's contract).
 POLICY_SEED = """
 INSERT INTO policy_params (param_name, param_value, min_value, max_value, set_by, directive_id, updated_ms) VALUES
   ('reserve_floor_usd', 600000, 400000, 2000000, 'default', NULL, :now_ms),
@@ -114,7 +115,8 @@ INSERT INTO policy_params (param_name, param_value, min_value, max_value, set_by
   ('r6_caution_go', 0, 0, 1, 'default', NULL, :now_ms),
   ('lane_weight_a_launch', 0.3, 0, 1, 'default', NULL, :now_ms),
   ('lane_weight_b_compute', 0.7, 0, 1, 'default', NULL, :now_ms),
-  ('lane_weight_c_energy', 0, 0, 1, 'default', NULL, :now_ms)
+  ('lane_weight_c_energy', 0, 0, 1, 'default', NULL, :now_ms),
+  ('autonomy_level', 0, 0, 2, 'default', NULL, :now_ms)
 ON CONFLICT (param_name) DO NOTHING
 """
 

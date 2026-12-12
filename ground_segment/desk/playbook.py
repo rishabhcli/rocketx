@@ -21,6 +21,21 @@ class Proposal:
     params: dict
     signal: Signal
     rationale: str        # <= 280 chars, goes into the justification column
+    mission_id: str | None = None   # set when the purchase feeds a mission (paid from its budget)
+
+
+@dataclass
+class MissionNeed:
+    """Something a live mission needs at a node: buying it here beats launching it.
+
+    Paid from the mission's own remaining budget, not the trading book, so it is
+    allowed before first revenue. max_price comes from the pricer (orbital value
+    = Earth ask + launch cost per tonne), never from an agent.
+    """
+    mission_id: str
+    qty_t: float
+    max_price: float
+    budget_left_usd: float
 
 
 @dataclass(frozen=True)
@@ -49,6 +64,8 @@ class Context:
     rfp_votes: dict[str, list[float]] = field(default_factory=dict)     # rfp_id -> Deals votes
     # True only when a vehicle is idle with no mission planned for it (missions come first).
     vehicle_free: bool = False
+    # (node, commodity) -> what a live mission needs there (infra-first buys)
+    mission_needs: dict[tuple[str, str], MissionNeed] = field(default_factory=dict)
 
     def reachable(self, node: str) -> bool:
         return node == "earth" or node.startswith("earth_") or self.link_ok.get(node, False)
@@ -68,12 +85,31 @@ def _book(sig: Signal, ctx: Context) -> list[Proposal | Escalation]:
     """
     node, com = sig.data["node"], sig.data["commodity"]
     band = ctx.bands.get((node, com))
-    if band is None or not ctx.reachable(node):
+    if not ctx.reachable(node):
         return []   # R7: off-Earth orders wait for a high-gain pass, else they sit in command_queue
     out: list[Proposal | Escalation] = []
     best_bid, best_ask = sig.data.get("best_bid"), sig.data.get("best_ask")
+
+    # Infra first: a live mission needs this here and the market beats launching it.
+    need = ctx.mission_needs.get((node, com))
+    if need and need.qty_t > 0 and best_ask is not None:
+        cap = need.max_price if band is None else min(need.max_price, band.ceiling)
+        if best_ask <= cap:
+            # Bid just above the best offer (uniform clear pays P*), not at our full value:
+            # bidding at max_price would escrow far more cash than the fuel costs.
+            cap = min(cap, best_ask * 1.10)
+            qty = min(need.qty_t, sig.data.get("ask_qty") or need.qty_t,
+                      need.budget_left_usd / (cap * 1.005))
+            if qty > 0.01:
+                out.append(Proposal("mission_buy", "post_market_order",
+                                    {"node_id": node, "commodity": com, "side": "buy",
+                                     "limit_price": round(cap, 2), "quantity": round(qty, 3), "ttl_ticks": 10},
+                                    sig, f"Mission {need.mission_id} needs {qty:.1f}t {com} at {node}; ask "
+                                         f"{best_ask:.0f} <= {cap:.0f} beats launching it.", need.mission_id))
+    if band is None:
+        return out
     held = ctx.custody.get((node, com), 0.0)
-    want = max(0.0, ctx.target_qty.get((node, com), 0.0) - held)
+    want = max(0.0, ctx.target_qty.get((node, com), 0.0) - held - (need.qty_t if need else 0.0))
 
     # Someone is bidding above our floor and we hold stock: sell into it at our floor or their bid.
     if held > 0 and best_bid is not None and best_bid >= band.floor:

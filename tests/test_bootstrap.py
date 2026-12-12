@@ -99,7 +99,8 @@ def test_policy_seed(engine):
         assert db.policy_param(c, "tier2_unlocked") == 0
         assert db.policy_param(c, "halt") == 0
         assert db.policy_param(c, "reserve_floor_usd") == 600000
-        assert c.execute(text("SELECT count(*) FROM policy_params")).scalar_one() == 15
+        assert db.policy_param(c, "autonomy_level") == 0          # proposed; 0 keeps today's contract
+        assert c.execute(text("SELECT count(*) FROM policy_params")).scalar_one() == 16
 
 
 def test_reviews_accepts_program_subject(engine):
