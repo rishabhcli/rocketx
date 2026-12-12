@@ -9,10 +9,11 @@ This specification defines the shared names, tables, payloads, interfaces, and s
 
 | Session (owner) | Must read before writing code | Owns |
 | --- | --- | --- |
-| S1 Infra | §1–§8, §11 | Ingestor, DB layer, world cache, daemon (lease, dispatcher, receipt correlation, stand runner, policy engine, workflows), admin route, GO poll (§7.2), Kill It (§2.1) |
+| S1 Infra | §1–§8, §11 | Ingestor, DB layer, daemon (lease, dispatcher, receipt correlation, stand runner, policy engine, workflows), admin route, GO poll (§7.2), Kill It (§2.1) |
 | S2 Physics | §1, §3.4.5, §5.1 (stand runs), §7.1, §10 | Lint, flight twin and twin library, sweep, site twin, qualification pipeline, calibration, Called Shots hooks for stand, flight and transfer kinds (§10.4) |
 | S3 Swarm + Azure | §1, §2, §3.4.6, §6, §8, `14` | Spawner, workers, router, LLM wrapper, prompts, deploy, cache meter (`agent_calls.cache_miss_reason`) |
-| S4 Economy + observability | §1, §3.4.4, §9, §10.4, §11 | Pricer process, payback table, NEV attribution, Called Shots grader (§10.4), `/status`, Mission Control |
+| S4 Economy + markets | §1, §3.4.4, §9, §10.4 | Pricer process, payback table, NEV attribution, kit selection, trading desk (Tier 2) |
+| S5 Mission Control + assurance | §1, §3.4.4, §4.2, §10.4, §11 | World cache, Called Shots grader (§10.4), `/status`, Mission Control, the kit's site program |
 
 ## 1. Naming canon
 
@@ -77,7 +78,7 @@ One container (or VM) runs one supervisor and six child processes: `python -m gr
 | `pricer` (pricer, payback calculator, NEV attribution) | no | no | yes | never | §3.4.4 tables except `predictions` (it registers its kinds through the ledger, §10.4) |
 | twin library `ground_segment/twin/api.py` (imported in-process by `twin`, by the `agents` tool layer and by the daemon's GO poll) | — | — | caller's | never | `twin_runs` and `predictions` inserts, from whichever process calls it (§3.5) |
 | twin library → sandbox child (runs model-written `step` / `step_site`) | no | no | **no** (empty env) | never | nothing; returns results on stdout |
-| supervisor (serves `/status` on `0.0.0.0:8080` via S4's FastAPI router, §11) | no | no | yes (read-only role on Postgres) | never | nothing |
+| supervisor (serves `/status` on `0.0.0.0:8080` via S5's FastAPI router, §11) | no | no | yes (read-only role on Postgres) | never | nothing |
 
 **PROCESS_ENV_ALLOWLIST** (exact). Every child also gets `PATH`, `HOME`, `PYTHONUNBUFFERED=1` and `TZ=UTC`.
 
@@ -1828,7 +1829,7 @@ class PredictionLedger(Protocol):
 | `asset_revenue` | pricer (`pricer`) | S4 | mission reaches `DEPLOYED` | `asset:<assembly_id>` | pricer band for the lane and dish count (`[E2]`, duty band) | mean revenue/tick over the first 30 ticks in `OPERATING`, from `telemetry` revenue counters (`packet:` of the 30th pulse) |
 | `payback` | pricer (`pricer`) | S4 | the asset or capex starts | `mission:<id>` | `[E3]` payback ticks × (0.75, 1.25); `due_tick = made_tick + hi` | ticks until attributable revenue ≥ capex (`packet:` of the crossing pulse) |
 | `nev_experiment` | pricer (`pricer`) | S4 | the experiment starts | `experiment:<experiment_id>` | from the hypothesis (`02` §6) | ΔNEV from `nev_samples` (`metric:nev@<tick>`) |
-| `directive_forecast` | grader (`twin`) | S4 | copied from each `applied` directive's `forecast_json`; `made_tick` = the directive's `tick`; `due_tick = made_tick + horizon_ticks` | `directive:<D-n>` | `forecast.lo` / `forecast.hi` | the metric at `due_tick` (`metric:<metric>@<tick>`) |
+| `directive_forecast` | grader (`twin`) | S5 | copied from each `applied` directive's `forecast_json`; `made_tick` = the directive's `tick`; `due_tick = made_tick + horizon_ticks` | `directive:<D-n>` | `forecast.lo` / `forecast.hi` | the metric at `due_tick` (`metric:<metric>@<tick>`) |
 | `transfer_arrival` | S2's transfer planner via the twin library | S2 | before the `launch_transit` | `batch:<key>` | predicted arrival tick ± 1 | tick the asset reaches the destination node (`packet:`) |
 
 Metrics: `hitl_*`, `weather_go`, `flight`: `apoapsis_km`, `periapsis_km`, `max_q_kpa`, `orbit_ok`; `asset_revenue`: `revenue_per_tick_usd`; `payback`: `payback_ticks`; `nev_experiment`: `delta_nev_usd`; `directive_forecast`: `revenue_per_tick_usd`, `cash_usd` or `nev_usd`; `transfer_arrival`: `arrival_tick`. One row per metric; several rows share a `subject_ref`. `basis_ref` is the evidence the range came from (`twin:TR-n`, `metric:payback:<key>`, `directive:<D-n>`). Minimum evidence: `hitl_nominal` at the first G3 stand, `flight` at the first GO, `asset_revenue` at the first `OPERATING`.
@@ -1870,7 +1871,7 @@ LIMIT 10;
 
 ## 11. `/status` JSON schema (public, read-only, no secrets) [Tier 1]
 
-Served by the supervisor process via S4's FastAPI router (`ground_segment.web.app:router`), uvicorn on `0.0.0.0:8080`; the admin route stays on `ADMIN_LISTEN` (default `127.0.0.1:8081`). It extends the cookbook's `{healthy, stream_epoch, last_seq, active_workflows, last_tick}`. It must never contain a token, key, ticket, DSN, password, email or raw DM text.
+Served by the supervisor process via S5's FastAPI router (`ground_segment.web.app:router`), uvicorn on `0.0.0.0:8080`; the admin route stays on `ADMIN_LISTEN` (default `127.0.0.1:8081`). It extends the cookbook's `{healthy, stream_epoch, last_seq, active_workflows, last_tick}`. It must never contain a token, key, ticket, DSN, password, email or raw DM text.
 
 ```json
 {
@@ -1908,7 +1909,7 @@ Served by the supervisor process via S4's FastAPI router (`ground_segment.web.ap
 }
 ```
 
-Example values for the four new keys (the S4 fixture). The `flight` shots in `go_poll.latest` were made at or before the poll tick, and every `graded_tick` is after its `made_tick`:
+Example values for the four new keys (the S5 fixture). The `flight` shots in `go_poll.latest` were made at or before the poll tick, and every `graded_tick` is after its `made_tick`:
 
 ```json
 {

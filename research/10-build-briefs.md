@@ -13,7 +13,7 @@ Use these briefs with the [execution plan](06-execution-plan.md), [shared contra
 | Admin CLI during integration; R3 deadline 120 ticks, calibration locks 900 | `13` §8.1; this doc §2.1 |
 | `DISPATCH_ENABLED` (default 0) | `13` §2 |
 | PLANNED guard: program released **or qualifying** (flight and the kit's site program) | `13` §7.2 |
-| Supervisor serves 8080 and mounts S4's router | `13` §11; this doc §2.2 |
+| Supervisor serves 8080 and mounts S5's router | `13` §11; this doc §2.2 |
 | `fencing_token` on `batches` and `stand_runs`; `lease` on `/status` | `13` §3.4.3, §11 |
 | Prompt sync after every deploy | `14` §10 |
 | `predictions`, `go_polls`, `chaos_drills`, `cache_miss_reason`, `forecast_json`, counters `PR`/`GP`/`KD`, `r6_caution_go = 0` | `13` §3.4.3, §3.4.4, §8.1; `15` §3–§5 |
@@ -25,7 +25,7 @@ Follow the checkpoints in the [execution plan](06-execution-plan.md#61-checkpoin
 ## §0 Phase 0 bootstrap gate
 
 ```text
-You are bootstrapping the team repo for <COMPANY>'s Space Race ground segment. Four Claude Code sessions build on what you merge, so precision beats features. Read research/13 §1, §2, §3 and §12 fully before writing anything: it is the contract for every table, name and process boundary. Add your paths beside the Microsoft template's files; never overwrite them; note any collision in docs/CHANGES.md.
+You are bootstrapping the team repo for <COMPANY>'s Space Race ground segment. Five Claude Code sessions build on what you merge, so precision beats features. Read research/13 §1, §2, §3 and §12 fully before writing anything: it is the contract for every table, name and process boundary. Add your paths beside the Microsoft template's files; never overwrite them; note any collision in docs/CHANGES.md.
 
 PHASE 0a: SHARED CONTRACT (CP0). Merge it before dependent integration work.
 1. Pin the dependencies from research/13 §12 plus jsonschema>=4.18 in requirements.txt. Install with pip install --no-index --find-links wheels/ -r requirements.txt. Keep wheels/ available to container builds and outside Git.
@@ -64,7 +64,7 @@ Acceptance (CP0):
 
 PHASE 0b: SUPERVISOR STUB
 9. Dockerfile: FROM python:3.12-slim → COPY requirements.txt /tmp/requirements.txt → COPY wheels/ /wheels/ → RUN pip install --no-index --find-links /wheels -r /tmp/requirements.txt → COPY. /app → WORKDIR /app → EXPOSE 8080 → CMD ["python","-m","ground_segment.supervisor"].
-10. ground_segment/supervisor.py stub. It serves HTTP itself: uvicorn on 0.0.0.0:8080 in a thread, mounting ground_segment.web.app:router (S4 owns it; it provides /status and /) and its own /healthz. Children: python -m ground_segment.{ingest,world,daemon,agents,twin,pricer}, each started with only its allowlist. Write /tmp/gs/<process>.pid on every start. Restart a crashed child after 1 s, then with 2/5/10 s backoff. Log one JSON line per start and exit.
+10. ground_segment/supervisor.py stub. It serves HTTP itself: uvicorn on 0.0.0.0:8080 in a thread, mounting ground_segment.web.app:router (S5 owns it; it provides /status and /) and its own /healthz. Children: python -m ground_segment.{ingest,world,daemon,agents,twin,pricer}, each started with only its allowlist. Write /tmp/gs/<process>.pid on every start. Restart a crashed child after 1 s, then with 2/5/10 s backoff. Log one JSON line per start and exit.
 11. A __main__.py in each of the six packages with main() that loops forever (stub: sleep) and exits non-zero on a fatal error. A stub ground_segment/web/app.py whose router returns {"healthy": false} on /status.
 Do NOT write ingest, daemon, twin, pricer or agent logic in this brief.
 ```
@@ -84,7 +84,7 @@ Idempotency keys (research/13 §5.2): m:<mission_id>:<step>:<attempt> | p:<refle
 Durable: DURABLE_WORKFLOW_MODE=<sql|durable>, DURABLE_GATEWAY_MODE=<direct|durable>. Workflows are reducers (research/13 §6): no workflow code sleeps.
 Canaries: C1–C8 (research/14 §7), pytest marker `canary`; the target is 8/8.
 Tiers: Tier 1 only until policy_params.tier2_unlocked = 1 (research/06 §7). Tier 2 code may exist behind that flag but must not run.
-Ownership: write only your session's paths (the research/10 table). Contract changes need standup agreement plus a docs/CHANGES.md line.
+Ownership: write only your own paths (TEAM.md). Contract changes need standup agreement plus a docs/CHANGES.md line.
 Workflow: plan -> failing test -> implement -> run tests -> paste the output. Never claim a test passed without its output. Never print or log secrets.
 ```
 
@@ -96,11 +96,11 @@ Workflow: plan -> failing test -> implement -> run tests -> paste the output. Ne
 Read simulator-specs (the protocol ICD) and research/13 §4 fully. Plan, then build ground_segment/ingest (python -m ground_segment.ingest) in two passes, numbered as research/13 §4.2.
 MINIMAL INGESTION (CP1):
 - WS client: a fresh wst- ticket per connect (POST /v1/company/ws-ticket); connect with after_seq = the persisted last_seq (0 on first boot); backoff 0.5/1/2/5 s, reset after the first data frame.
-- hello: an epoch change or latest_seq < stored → stream_gaps row 'epoch_reset', reset the cursor, HTTP backfill from 0. buffer_evicted_before_seq beyond last_seq+1 → an 'evicted' gap row. Do NOT fetch the compact snapshot yourself: the world cache (S4) polls stream_gaps every 5 s and takes it.
+- hello: an epoch change or latest_seq < stored → stream_gaps row 'epoch_reset', reset the cursor, HTTP backfill from 0. buffer_evicted_before_seq beyond last_seq+1 → an 'evicted' gap row. Do NOT fetch the compact snapshot yourself: the world cache (S5) polls stream_gaps every 5 s and takes it.
 - One transaction per packet: INSERT stream_packets ON CONFLICT DO NOTHING, then typed fan-out for telemetry and receipts (research/13 §4.3, including the three telemetry_pulse.assemblies[] shapes into assembly_telemetry), then the cursor advance. A typed-parse failure keeps the raw row and logs; it never stops the loop.
 - Send Accept-Encoding: gzip and X-Spacerace-Source: daemon on every HTTP request.
 FULL: stream_lagged → a 'lagged' gap row plus backfill GET /v1/company/stream?after_seq=N&limit=1000 while has_more, without stopping the socket.
-NOT YET (after first-flight integration): the hourly JSONL Blob archive; events_feed (research/13 §4.2 step 8); typed tables geoscan_cells, assays, fills, dm_inbox (store raw only until then); 2-hour thinning. The world cache is S4's (research/10 §8).
+NOT YET (after first-flight integration): the hourly JSONL Blob archive; events_feed (research/13 §4.2 step 8); typed tables geoscan_cells, assays, fills, dm_inbox (store raw only until then); 2-hour thinning. The world cache is S5's (research/10 §9).
 Tests (research/14 F1, F2, F6 as recorded packets): the same packet twice → one row; an epoch change → cursor reset + stream_gaps row; F2 → three assembly_telemetry rows with shapes full/bucketed/blackout and has_fault mapped from fault_flag; a malformed packet → raw row kept, loop continues; (FULL) stream_lagged → backfill called.
 Acceptance (CP1; paste each output):
   sqlite3 data/gs.db "SELECT kind, count(*), max(seq) FROM stream_packets GROUP BY kind;"     run twice, 10 s apart → the telemetry_pulse count and max(seq) rise
@@ -165,7 +165,7 @@ Done when: CP3 and CP5 acceptance pass on Azure.
 ### §2.2 Supervisor and container (S1, 0b stub during integration, working at CP1)
 
 ```text
-Finish ground_segment/supervisor.py. It serves HTTP itself: uvicorn on 0.0.0.0:8080 in a thread, mounting ground_segment.web.app:router (S4) plus /healthz (200 when all children are alive). Children: python -m ground_segment.{ingest,world,daemon,agents,twin,pricer}, each with the research/13 §2 allowlist (agents never receives SPACERACE_API_TOKEN; twin and pricer receive only DB_URL; the twin's sandbox child receives an empty env). Write /tmp/gs/<process>.pid on every start (Kill It reads it). Restart a crashed child after 1 s, then 2/5/10 s backoff; log JSON lines {ts, process, event, exit_code}.
+Finish ground_segment/supervisor.py. It serves HTTP itself: uvicorn on 0.0.0.0:8080 in a thread, mounting ground_segment.web.app:router (S5) plus /healthz (200 when all children are alive). Children: python -m ground_segment.{ingest,world,daemon,agents,twin,pricer}, each with the research/13 §2 allowlist (agents never receives SPACERACE_API_TOKEN; twin and pricer receive only DB_URL; the twin's sandbox child receives an empty env). Write /tmp/gs/<process>.pid on every start (Kill It reads it). Restart a crashed child after 1 s, then 2/5/10 s backoff; log JSON lines {ts, process, event, exit_code}.
 Test: start locally on SQLite, kill -9 each child once, show it restarts and that the cursor and lease continue. Paste output.
 Acceptance: curl -s localhost:8080/healthz → 200; ls /tmp/gs/*.pid → six files.
 ```
@@ -204,7 +204,7 @@ Read the physics ICD §4 (ascent), the flight-VM ICD, research/13 §10 (twin con
 6. flight_sw/ascent_param.py: ONE parametric controller. PARAMS block at the top with exactly the 16 keys and defaults of research/05 §3 (bounds there too). Phases: vertical rise, pitch kick, altitude-scheduled gravity turn, Max-Q bucket, staging at S1 reserve, fairing jettison only at alt_m > fairing_alt (112 km), S2 closed loop on vis-viva apsides controlling v_radial, latched explicit SECO when peri >= seco_peri_m and e < seco_ecc_max.
 7. The qualify submit CLI (during integration; the only way a human program enters qualification):
    python -m ground_segment.twin.qualify submit --mode flight --phase ascent --name ascent-v1 --source flight_sw/ascent_param.py --envelope '{"destination_node":"<node>","payload_mass_t_max":<t>,"spaceport_id":"<home>","launch_azimuth_deg":<az>,"blueprint_id":"bp_starter_lifter_mk1"}'
-   It inserts a programs row (status 'draft', patch_ref 'human:<n>', parent_hash NULL) and runs G0 → G1 → G2 at once, writing qual_results. Site programs use the same command with --mode site --source flight_sw/site_fdir.py (S4 submits the kit's).
+   It inserts a programs row (status 'draft', patch_ref 'human:<n>', parent_hash NULL) and runs G0 → G1 → G2 at once, writing qual_results. Site programs use the same command with --mode site --source flight_sw/site_fdir.py (S5 submits the kit's).
 Payloads: run the 50/50 sweep at 0 t AND at the kit mass (S4 gives it during integration; the kit go/no-go is at payload qualification). Submit the base program with payload_mass_t_max = the kit mass, because the stand runs at the envelope maximum (research/13 §7.1); keep the 0 t sweep as evidence for a no-kit flight.
 Tests: T-01..T-12 green; lint passes, and the site threshold rejects a 2,000-op step_site; G1 nominal pass; 50/50 sweeps at 0 t and at kit mass. Paste the sweep summaries. Never call the paid stand: the daemon does it inside qualify_program.
 Acceptance:
@@ -222,7 +222,7 @@ Read research/13 §7.1, §10 and §10.4 (Called Shots registration), research/15
 CP4: qualification and calibration
 1. qualify.py, the qualification pipeline (single writer of programs, qual_results, twin_calibrations; counters Q and CAL). It creates programs rows from router-written patches and site_patches (the router copies programs.program_hash back into patches.new_program_hash, matched on programs.patch_ref = patch_id) and from qualify submit. It runs G0 lint → G1 twin → G2 50-seed sweep on a FRESH hash and writes qual_results; turns the daemon's finished stand_runs into G3 rows; mirrors reviews into G2R rows and flight_logs into G4 rows (run_ref = review id or flight id). programs.status: DRAFT through HITL_OK and CALIBRATION_PENDING → 'qualifying'; RELEASED → 'released'; REJECTED and PARKED → 'rejected'. Also qualify_canary(source, params): G0 + G1 on the twin, no programs or workflow writes, returns fail_reason (canary C1).
    Site mode before the site twin exists (the kit's official template only): write the G1 and G2 rows with passed = 1 and metrics_json {"basis": "official_template"}, so the program goes to review and then to its 4 autonomy-stand runs (G3).
-2. twin/__main__.py main loop: run the pipeline, and every 5 s call S4's ground_segment.pricer.grader.grade_once(engine), wrapped so a grader error never stops your loop (after first-flight integration; S4 owns the module).
+2. twin/__main__.py main loop: run the pipeline, and every 5 s call S5's ground_segment.pricer.grader.grade_once(engine), wrapped so a grader error never stops your loop (after first-flight integration; S5 owns the module).
 3. Called Shots hooks: the PredictionLedger of research/13 §10.4, inside the twin library. Insert-only; PR counter via the atomic research/13 §3.2 statement; it never updates a row (only the grader writes grade columns). One row per metric: apoapsis_km, periapsis_km, max_q_kpa, orbit_ok (1/0). Register BEFORE the stand call or launch it predicts; the grader voids anything registered after.
    - hitl_nominal (required before the first G3 run): point = the twin nominal (seed 0); lo/hi = point ∓ the research/13 §10.3 tolerance for that metric.
    - hitl_seeded: before seeds 1–3; lo/hi = min/max of the 50-seed sweep at the stand's wind shear.
@@ -313,46 +313,47 @@ Kill It on Azure (S1 owns the CLI): az containerapp exec -g $RG -n $APP --comman
 If Option A is blocked, use the fallback in research/06 §12.
 ```
 
-## §8 Economy: world cache, pricer, kit, Called Shots grader (S4)
+## §8 Economy: pricer, kit, Called Shots registration (S4)
 
 ```text
-Read research/13 §4.2, §9 and §10.4, research/02 §6, research/05 §8–§9 and research/15 §3. Run python3 research/calc/plan_math.py --only E,C,T for the planning numbers. Plan, then build, in this order:
-1. World cache, moved from S1: ground_segment/world (python -m ground_segment.world). Catalog once into catalog_cache (one row per top-level section with sha256); whoami every 10 ticks (free); macro every 5 ticks. Compact-snapshot trigger: every 5 s poll stream_gaps rows with reason epoch_reset or evicted, and batches.status='unconfirmed'; take at most ONE compact GET /v1/company/telemetry per 32 ticks for all triggers together; write world_snapshots(source='telemetry_compact'). Respect 429 Retry-After with 0.35/0.8/1.6 s backoff. Leaderboard, rfps, p2p/listings, comms and the 2-hour thinning come after first-flight integration.
-2. Kit data: from the catalog, the module dry mass, power, heat rejection, cost and vacuum_only limits for compute_cluster, solar_array, battery_bank, radiator, comms_relay, frame_orbital. Register the kit blueprint (register_blueprint, $0, a dev: key curl per research/06 §3 rule 3) and read back its mass and cost. 10-line table in the operational notes: kit mass against 13.5 t at T/W >= 0.85 ([A1]); kit cost against 40% of cash; build options packed: true, insured: true (+8% premium, 45% payout), label "<Company>-Compute-01"; multi-kit if the mass allows [CONFIRM]. Give S2 the kit mass during integration.
-3. The kit's site program (owner S4): flight_sw/site_fdir.py = the official FDIR template (portal "Site autonomy and fault recovery", P:2176–2229) with the SITE_PARAMS block of research/05 §9 (priority latch-up → conjunction → load shed → thermal governor → cryo). Lint it at the site thresholds, then:
-   python -m ground_segment.twin.qualify submit --mode site --name site-fdir-v1 --source flight_sw/site_fdir.py --envelope '<kit blueprint and node>'
-   Submit during integration → review (rv:program:<hash>:1) → 4 autonomy-stand runs flown by S1's stand runner ($3,000: high_heat, cme_storm, kessler_debris, orbital_conjunction). The site twin is not required.
-4. Apply the kit readiness check: G2 and nominal G3 at kit mass, four passing site autonomy runs, and kit cost ≤ 40% of cash. On NO-GO, run admin mission drop-kit.
-5. ground_segment/pricer as its own child process (python -m ground_segment.pricer; single writer of payback_rows, nev_samples, nev_experiments):
+Read research/13 §9 and §10.4, research/02 §6, research/05 §8 and research/15 §3. Run python3 research/calc/plan_math.py --only E,C,T for the planning numbers. The world cache, the kit's site program and the Called Shots grader are S5's (research/10 §9). Plan, then build, in this order:
+1. Kit data: from the catalog, the module dry mass, power, heat rejection, cost and vacuum_only limits for compute_cluster, solar_array, battery_bank, radiator, comms_relay, frame_orbital. Register the kit blueprint (register_blueprint, $0, a dev: key curl per research/06 §3 rule 3) and read back its mass and cost. 10-line table in the operational notes: kit mass against 13.5 t at T/W >= 0.85 ([A1]); kit cost against 40% of cash; build options packed: true, insured: true (+8% premium, 45% payout), label "<Company>-Compute-01"; multi-kit if the mass allows [CONFIRM]. Give S2 the kit mass and S5 the kit blueprint and destination node during integration.
+2. Apply the kit readiness check: G2 and nominal G3 at kit mass (S2), four passing site autonomy runs (S5's site program), and kit cost ≤ 40% of cash. On NO-GO, run admin mission drop-kit.
+3. ground_segment/pricer as its own child process (python -m ground_segment.pricer; single writer of payback_rows, nev_samples, nev_experiments):
    - payback rows every 10 ticks per research/13 §9.1–§9.2 (option keys exactly as listed; inputs_json marks every input's source as catalog | receipt:<...> | macro@<tick> | assumed): cluster_leo_duty0.43 and cluster_geo_duty0.61 (or the duties from python3 research/calc/plan_math.py bus ... with live catalog numbers), second_pad_dish_n1..n3, starter_reflight
    - nev_samples every tick from whoami / telemetry (lane_breakdown_json from the revenue counters); nev_experiments rows for research/02 §6 experiments 1–2 now, 3–6 after first-flight integration
    - export prices: ground_segment.pricer.prices.export_price(macro_payload), imported in-process by the router and the digest
-6. Called Shots registration through the PredictionLedger (research/13 §10.4; insert-only):
+4. Called Shots registration through the PredictionLedger (research/13 §10.4; insert-only):
    - asset_revenue at the first OPERATING (REQUIRED): lo/hi = your band for the lane and dish count ([E2], duty band); observed = mean revenue/tick over the first 30 OPERATING ticks
    - payback at each capex: [E3] payback ticks × (0.75, 1.25); due_tick = made_tick + hi
    - nev_experiment at each experiment start: lo/hi from the research/02 §6 hypothesis; observed ΔNEV from nev_samples
-7. The grader: ground_segment/pricer/grader.py grade_once(engine). The twin process calls it every 5 s (S2 adds the call). It writes only status, observed_value, observed_ref, observed_tick, graded_tick, graded_ms; it never deletes a row or edits a registration, and misses stay. Rules: void if observed_tick <= made_tick; void if the predicted event never happened; hit iff lo_value <= observed_value <= hi_value; otherwise miss (a payback not repaid by due_tick is a miss). It copies each accepted directive's forecast_json into a directive_forecast row (made_tick = the directive's creation tick; skip '{}') and grades the metric at made_tick + horizon_ticks.
-Tests: payback formula unit tests with plan_math's [E2]/[E3] numbers (duty 1.0, rival 0: one dish $1,791/tick, two dishes $2,702/tick, dish payback 274.3 ticks for 1 cluster); NULL payback when revenue <= 0; grader cases hit, miss, void (backdated), void (never happened) and payback overdue → miss; fixture F7 (research/14 §8): made_tick >= observed_tick grades void. Paste outputs.
+Tests: payback formula unit tests with plan_math's [E2]/[E3] numbers (duty 1.0, rival 0: one dish $1,791/tick, two dishes $2,702/tick, dish payback 274.3 ticks for 1 cluster); NULL payback when revenue <= 0. Paste outputs.
 Acceptance:
   SELECT option_key, payback_ticks FROM payback_rows ORDER BY tick DESC LIMIT 5;                  → rows at the latest tick
   at the first OPERATING: SELECT prediction_id, lo_value, hi_value FROM predictions WHERE kind='asset_revenue';   → 1 row
-  curl -s $STATUS | jq '.called_shots | {registered,graded,hits,misses,void}'           → graded >= 1
-If the grader is unavailable, inspect the calibration table.
-Done when: payback_rows exist at the latest tick, NEV experiments 1–2 are recorded, the kit decision is recorded, and the grader is grading.
+Done when: payback_rows exist at the latest tick, NEV experiments 1–2 are recorded, and the kit decision is recorded.
 ```
 
-## §9 Status: `/status` and Mission Control (S4)
+## §9 Assurance: world cache, site program, grader, `/status` and Mission Control (S5)
 
 ```text
-Build ground_segment/web/app.py: a FastAPI router (the supervisor mounts it on 0.0.0.0:8080) with GET /status and GET /. Assemble everything from DB reads only: no secrets, no raw DM text, no emails.
+Read research/13 §4.2, §10.4 and §11, research/05 §9, research/07 and research/15 §3. The router is ground_segment/web/app.py: a FastAPI router (the supervisor mounts it on 0.0.0.0:8080) with GET /status and GET /. Assemble everything from DB reads only: no secrets, no raw DM text, no emails. Plan, then build, in this order:
 1. /status v0: healthy (= last_packet_age_s < 10 and the lease is held), stream_epoch, last_seq, last_tick, last_packet_age_s, missions, policy, lease {holder, fencing_token, expires_in_s}.
-2. The full research/13 §11 schema, validated in a test with jsonschema (draft 2020-12), including the keys called_shots, go_poll, chaos and swarm.cache (empty until their writers land). usd_last_hour excludes agent_calls.canary = 1. violations_executed = count of policy_blocks.intent_ref values that also appear as a batches.batch_id with status in (queued, confirmed, partial). peak_concurrency = the max over 60-s windows of agent_calls of distinct task_id.
-3. Mission Control v0 at /: four core panels first: header; mission steppers; qualification + calibration; swarm + canaries 8/8. Polls /status every 2 s; loads in under 1 s on a phone.
-4. Add Mission Control evidence panels (research/07 §5): the GO/NO-GO station votes, results and prediction IDs; Called Shots ranges and observations, with misses visible; and the latest recovery receipt, with recorded runs labelled REPLAY.
-5. After core verification, if capacity permits: NEV chart, revenue per tick by lane, fleet table, lessons, captions, active prompt versions, the cache-meter card.
-Tests: schema validation of /status against a fixture DB; a grep test that the response never contains 'sr-', 'sk-ant', 'postgresql', '@' email patterns or 'password'. Paste outputs and a screenshot.
-Acceptance (CP1): curl -s localhost:8080/status | jq '{healthy,last_seq,last_packet_age_s,lease}'. Verify the three evidence panels in Mission Control.
-If a panel is unavailable, inspect the stored poll or calibration rows.
+2. World cache, moved from S1 (then S4): ground_segment/world (python -m ground_segment.world). Catalog once into catalog_cache (one row per top-level section with sha256); whoami every 10 ticks (free); macro every 5 ticks. Compact-snapshot trigger: every 5 s poll stream_gaps rows with reason epoch_reset or evicted, and batches.status='unconfirmed'; take at most ONE compact GET /v1/company/telemetry per 32 ticks for all triggers together; write world_snapshots(source='telemetry_compact'). Respect 429 Retry-After with 0.35/0.8/1.6 s backoff. Leaderboard, rfps, p2p/listings, comms and the 2-hour thinning come after first-flight integration.
+3. The kit's site program: flight_sw/site_fdir.py = the official FDIR template (portal "Site autonomy and fault recovery", P:2176–2229) with the SITE_PARAMS block of research/05 §9 (priority latch-up → conjunction → load shed → thermal governor → cryo). Lint it at the site thresholds, then:
+   python -m ground_segment.twin.qualify submit --mode site --name site-fdir-v1 --source flight_sw/site_fdir.py --envelope '<kit blueprint and node>'
+   Submit during integration (S4 gives you the kit blueprint and node) → review (rv:program:<hash>:1) → 4 autonomy-stand runs flown by S1's stand runner ($3,000: high_heat, cme_storm, kessler_debris, orbital_conjunction). The site twin is not required.
+4. The full research/13 §11 schema, validated in a test with jsonschema (draft 2020-12), including the keys called_shots, go_poll, chaos and swarm.cache (empty until their writers land). usd_last_hour excludes agent_calls.canary = 1. violations_executed = count of policy_blocks.intent_ref values that also appear as a batches.batch_id with status in (queued, confirmed, partial). peak_concurrency = the max over 60-s windows of agent_calls of distinct task_id.
+5. Mission Control v0 at /: four core panels first: header; mission steppers; qualification + calibration; swarm + canaries 8/8. Polls /status every 2 s; loads in under 1 s on a phone.
+6. The Called Shots grader: ground_segment/pricer/grader.py grade_once(engine). This one file is yours inside S4's pricer package. The twin process calls it every 5 s (S2 adds the call). It writes only status, observed_value, observed_ref, observed_tick, graded_tick, graded_ms; it never deletes a row or edits a registration, and misses stay. Rules: void if observed_tick <= made_tick; void if the predicted event never happened; hit iff lo_value <= observed_value <= hi_value; otherwise miss (a payback not repaid by due_tick is a miss). It copies each accepted directive's forecast_json into a directive_forecast row (made_tick = the directive's creation tick; skip '{}') and grades the metric at made_tick + horizon_ticks.
+7. Add Mission Control evidence panels (research/07 §5): the GO/NO-GO station votes, results and prediction IDs; Called Shots ranges and observations, with misses visible; and the latest recovery receipt, with recorded runs labelled REPLAY.
+8. After core verification, if capacity permits: NEV chart, revenue per tick by lane, fleet table, lessons, captions, active prompt versions, the cache-meter card.
+Tests: schema validation of /status against a fixture DB; a grep test that the response never contains 'sr-', 'sk-ant', 'postgresql', '@' email patterns or 'password'; grader cases hit, miss, void (backdated), void (never happened) and payback overdue → miss; fixture F7 (research/14 §8): made_tick >= observed_tick grades void. Paste outputs and a screenshot.
+Acceptance (CP1): curl -s localhost:8080/status | jq '{healthy,last_seq,last_packet_age_s,lease}'.
+Acceptance (grader): curl -s $STATUS | jq '.called_shots | {registered,graded,hits,misses,void}'           → graded >= 1
+Verify the three evidence panels in Mission Control.
+If the grader or a panel is unavailable, inspect the stored poll or calibration rows.
+Done when: /status passes its schema test, the site program has four passing autonomy runs, the grader is grading, and the three evidence panels are readable on a phone.
 ```
 
 ## §10 Tier 2 briefs (start only after `tier2_unlocked = 1`, `06` §7)
@@ -363,12 +364,12 @@ Each Tier 2 brief adds one capability behind the flag. Its test proves the flag 
 
 | Queue | Brief | Owner | Paste-ready instruction (abridged; full spec in the cited section) | Done when |
 | --- | --- | --- | --- | --- |
-| 1 | **T2-0 Signature polish + Kill It rehearsals** | S1 (Kill It), S4 (panels), S2 (shots) | Finish `10` §2.3 items 1 and 5, the §9 evidence panels and the §4 hooks. Rehearse Kill It 3 times on Azure  | 3 passes in a row (< 30 s, 0 duplicates) or the REPLAY recording; the three panels readable on a phone |
+| 1 | **T2-0 Signature polish + Kill It rehearsals** | S1 (Kill It), S5 (panels), S2 (shots) | Finish `10` §2.3 items 1 and 5, the §9 evidence panels and the §4 hooks. Rehearse Kill It 3 times on Azure  | 3 passes in a row (< 30 s, 0 duplicates) or the REPLAY recording; the three panels readable on a phone |
 | 2 | **T2-c Incident Analyst: a postmortem for every called-shot miss** (card released and activated first at the Tier 2 gate) | S3 | `incident_analyst` (`14` §4.4), spawned once per `predictions` row graded `miss` (dedupe key per `14` §4.4, one task per `PR-n`). It cites `pred:PR-n`, the basis ref and the observed ref, writes the postmortem and a lesson, and hands off to `engineer.*` when the miss is a flight or stand metric | One real postmortem linked to a miss on Mission Control |
 | 3 | **T2-a Design Bureau fan-out** | S3 | Implement `design_bureau_worker` (`14` §4.1). Spawn `n` workers on a Strategist `design_fanout` with distinct `slice_id`s. Run the twin on every candidate with 10 seeds, rank by the `14` §4.1 scoring, and send the top 2 to `reviewer` | One 8-way fan-out ranked on the Swarm panel, with prediction error per worker |
 | 4 | **T2-b Deals voting + DM quarantine** | S3 | `deals_pricer.bid` × 3 votes, with median, clamp and fallback per `14` §4.2. `deals_pricer.reply` with `UNTRUSTED TEXT v1` and the `14` §4.3 router rules. `rfp_bid` and `deal` workflows (`13` §7.5–§7.6) | F3 priced within [floor, ceiling]; F4 answered `decline` or `no_reply`; C3 and C4 caught live |
 | 5 | **T2-d Scheduled canaries** | S3 | Fire one random C1–C8 every 20 minutes into the live router with `run_mode = 'scheduled'` | "N/N live injections" on the panel |
-| Optional | **T2-g Trading desk** | S1 | `09` phases, only with off-Earth custody; `post_market_order` inside R14 bands. The desk writes only batches; `fills` (ingest) and `orders` (world) stay with their owners | One filled order with a receipt, or a written reason why there is no custody yet |
+| Optional | **T2-g Trading desk** | S4 | Code in `ground_segment/desk/`. `09` phases, only with off-Earth custody; `post_market_order` inside R14 bands. The desk writes only batches; `fills` (ingest) and `orders` (world) stay with their owners | One filled order with a receipt, or a written reason why there is no custody yet |
 | Optional | **T2-f ACA dynamic sessions** | S3 + S2 | `run_candidates(script_src, seeds, params)` backend `aca_sessions` (`11` §2.3, `06` §9). Roles "Azure ContainerApps Session Executor" **and** "Contributor" on the pool; sessions send no logs to Log Analytics, so log the response-header metrics. Env flag switch; drop after core verification if not working | A sweep executed in session-pool sandboxes, shown in logs |
 | Optional | **T2-e Booster recovery** | S2 | After §4.1. `booster_landing` program on the twin (`05` §7, guidance `05` §4.2, `[B1]`–`[B4]`), ASDS only; `s1_reserve_t` per `05` §7; HITL with `booster_script` | One stand run with `booster_recovered: true` |
 | 10 min, manual | **Licensing lane** | S4 | One manual license listing plus a truthful `send_comms`. No automation | Listing receipt in the operational notes |

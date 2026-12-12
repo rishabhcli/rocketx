@@ -12,6 +12,21 @@ Idempotency keys (research/13 §5.2): m:<mission_id>:<step>:<attempt> | p:<refle
 Durable: DURABLE_WORKFLOW_MODE=<sql|durable>, DURABLE_GATEWAY_MODE=<direct|durable> (defaults in .env.example: sql / direct; record the team's Durable decision in docs/CHANGES.md). Workflows are reducers (research/13 §6): no workflow code sleeps.
 Canaries: C1–C8 (research/14 §7), pytest marker `canary`; the target is 8/8.
 Tiers: Tier 1 only until policy_params.tier2_unlocked = 1 (research/06 §7). Tier 2 code may exist behind that flag but must not run. (ground_segment/desk/ is Tier 2: it refuses to act while tier2_unlocked = 0.)
-Ownership: write only your session's paths (the research/10 table). Contract changes need standup agreement plus a docs/CHANGES.md line.
-Workflow: plan -> failing test -> implement -> run tests -> paste the output. Never claim a test passed without its output. Never print or log secrets.
+Ownership: TEAM.md maps each person and workstream (S1–S5) to the paths it owns. Write only your own paths; ask the owner for anything else. Contract changes need standup agreement plus a docs/CHANGES.md line.
+Workflow: plan -> failing test -> implement -> run tests -> paste the output -> commit and push. Never claim a test passed without its output. Never print or log secrets.
 Setup: python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt (offline: --no-index --find-links wheels/). Tests: .venv/bin/python -m pytest -q
+
+## Collaboration and commits
+
+Five people push to `main` at the same time. Small, frequent commits in separate paths rebase cleanly; a big afternoon commit does not.
+
+- Start every session with `git pull --rebase origin main`, and run it again before every push.
+- Commit at every working step: a passing test, a stub that runs, a fixed bug. Keep no more than about 30 minutes of work uncommitted.
+- Push right after committing, once `make test` passes, so teammates build on current code. Never push a red `main`.
+- Claude sessions: commit and push after each step that passes its tests, without waiting to be asked, then say what you pushed.
+- One logical change per commit, inside your own paths. Stage files by name (`git add <path>`), never `git add -A` or `git add .`.
+- Commit message: `S<n> <area>: <what changed>`, for example `S2 twin: add seeded RK4 sweep`.
+- Give test files names that are unique across folders, prefixed with your area (`tests/daemon/test_daemon_lease.py`). Pytest's default import mode fails on duplicate test file names.
+- Never force-push `main` or rewrite pushed commits. If a rebase conflicts in a file you don't own, stop and ask its owner instead of resolving it yourself.
+- Use a branch only for risky work, and merge it to `main` within the hour.
+- Never commit `.env`, tokens, keys, `data/` or `*.db`.

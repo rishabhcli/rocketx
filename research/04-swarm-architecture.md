@@ -174,7 +174,7 @@ General rules for every agent (exact settings in `14` §1):
 The local RK4 twin and Lambert solver are the twin library `ground_segment/twin/api.py`, imported in-process by the `twin` process and by the `agents` tool layer; `twin_runs` and counter `TR` are insert-only from either (`13` §3.5). They run behind one interface, `run_candidates(script_src, seeds, params) -> [SeedResult]`.
 
 - **Default backend:** the library's sandbox child: empty environment (so **no secrets**), no network, CPU-time limit and timeout. Model-written code runs only there.
-- **Called Shots grader** (a module inside the `twin` process; owner S4; `13` §10.4, `15` §3): every 5 s it grades open `predictions` rows against server evidence. It writes only the status, observed and graded columns, and never deletes or edits a registered prediction, so misses stay on screen.
+- **Called Shots grader** (a module inside the `twin` process; owner S5; `13` §10.4, `15` §3): every 5 s it grades open `predictions` rows against server evidence. It writes only the status, observed and graded columns, and never deletes or edits a registered prediction, so misses stay on screen.
 - **Stretch backend (isolated workers):** **ACA dynamic sessions** (one POST per batch, NumPy preinstalled, 220 s per run) or **ACA Sandboxes** (GA, westus3, microVM per sandbox). Either runs Claude-written flight code in isolation. Commands and the trigger rule are in `11` §2.3. Drop it if it isn't working after core verification.
 
 ### 3.7 Mission Control UI (`/status` and `/`)

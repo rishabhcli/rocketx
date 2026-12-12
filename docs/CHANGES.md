@@ -25,3 +25,7 @@ One line per change. Format: `date time · who · change · contract home`.
 - `requirements.txt` pins are what PyPI resolved on 2026-12-12; no Friday wheel pins were in the repo. Replace if the vendor folder differs.
 - tests/test_bootstrap.py passes on SQLite and on local Postgres 16 (Homebrew). `docker build --platform linux/amd64` image boots all six children with /healthz ok.
 - `schema.sql` regenerated from this repo's research/13; table SQL and policy seed are identical to the earlier copy (only comments changed).
+
+## Team split (2026-12-12)
+
+- 2026-12-12 10:45 · Rishabh · Five workstreams. S4 is now Economy and markets (pricer, kit, trading desk; Dhruva). New S5 is Mission Control and assurance (`web/`, `world/`, `pricer/grader.py`, `flight_sw/site_fdir.py`; AVemmos). The trading desk moves from S1 to S4. Path owners are in TEAM.md; commit rules in CLAUDE.md · TEAM.md, research/06 §3, research/10 §8–§9, research/13 §0

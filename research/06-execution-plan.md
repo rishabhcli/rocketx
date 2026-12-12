@@ -16,12 +16,13 @@ Verify the simulator interface documents and actual match configuration. Check t
 
 | Workstream | Scope |
 | --- | --- |
-| S1 · Infrastructure | Schema bootstrap, ingestor, supervisor, dispatcher, lease, workflow and policy |
+| S1 · Infrastructure | Schema bootstrap, ingestor, supervisor, dispatcher, lease, workflow, policy and admin CLI |
 | S2 · Flight | Linter, local twin, controller, qualification, test stands and calibration |
 | S3 · Agents and cloud | Runtime, prompts, router, canaries and deployment |
-| S4 · Economics and observability | World cache, pricer, payload, prediction grader and Mission Control |
+| S4 · Economy and markets | Pricer, payload (kit) selection, NEV experiments, trading desk and the pitch |
+| S5 · Mission Control and assurance | World cache, `/status`, Mission Control, prediction grader and the kit's site program |
 
-Each workstream owns its subsystem paths. Coordinate shared schema or interface changes in the contract before merging dependent work.
+[TEAM.md](../TEAM.md) names each workstream's owner and the paths it owns. Coordinate shared schema or interface changes in the contract before merging dependent work.
 
 ## 4. Simulator connection
 
@@ -74,6 +75,7 @@ curl -fsSL --compressed "$SPACERACE_API_URL/v1/catalog" > catalog.json && jq 'ke
 | S2 | Corridor and azimuth: `python3 research/calc/plan_math.py azimuth --lat <lat_deg> --min-az <min> --max-az <max> --inc leo_return=<deg> --inc leo_freeflyer=<deg>`, with the inclinations taken from the catalog's `orbital_elements`. Pick the destination node and azimuth. Then the catalog: `jq` the modules for `compute_cluster`, `solar_array`, `radiator`, `battery_bank`, `frame_orbital`, and the `modules` format in `/v1/schema` | Destination + azimuth tuple (the Cape reproduces `(45.0, 288.83, 3.95)`); module masses and costs; the `vacuum_only` limits as served |
 | S3 | Anthropic smoke: one raw `curl https://api.anthropic.com/v1/messages` each to `claude-haiku-5-5` and `claude-fable-5-2` (`max_tokens` 16) | Both return 200: key, model access and Fable's org requirement proven. The `agent_calls` rows come in `10` §5 |
 | S4 | Starting snapshot: `whoami` NEV fields; our row on `/v1/leaderboard` with the bearer; `/v1/rfps`; `/v1/market/macro` | The NEV baseline for experiment 1 (`02` §6) |
+| S5 | World cache inputs: `/v1/health` and `whoami` (the fields `/status` shows), then ONE compact `curl -s -H "Authorization: Bearer $SPACERACE_API_TOKEN" "$SPACERACE_API_URL/v1/company/telemetry" \| jq 'keys'` (rate-limited; the world cache's snapshot source, `10` §9) | The compact snapshot's top-level keys |
 
 ## 5. Phase 0 bootstrap
 
@@ -88,7 +90,7 @@ One company, one vehicle, one mission, end to end on Azure; every hop is a DB ro
 | Checkpoint | Owner | Acceptance (command → observable) |
 | --- | --- | --- |
 | CP0 contract on `main` | S1 | `pytest -q tests/test_bootstrap.py` → `N passed`, then the same with `PG_TEST_URL=postgresql+psycopg://postgres:pw@localhost:5433/postgres` → `N passed` |
-| CP1 packets → DB → `/status` v0, local (S1's laptop is the only `DISPATCH_ENABLED=1`) | S1, S4 | `SELECT kind, count(*), max(seq) FROM stream_packets GROUP BY kind;` twice 10 s apart → rising; `curl -s localhost:8080/status \| jq '{healthy,last_seq,last_packet_age_s}'` → `true`, rising, `< 3`; `kill -9` ingest → restart, gap query → `0` |
+| CP1 packets → DB → `/status` v0, local (S1's laptop is the only `DISPATCH_ENABLED=1`) | S1, S5 | `SELECT kind, count(*), max(seq) FROM stream_packets GROUP BY kind;` twice 10 s apart → rising; `curl -s localhost:8080/status \| jq '{healthy,last_seq,last_packet_age_s}'` → `true`, rising, `< 3`; `kill -9` ingest → restart, gap query → `0` |
 | CP2 the same on Azure, dispatch off | S3 | From a phone: `curl -fsS https://$FQDN/status \| jq '{healthy,last_seq,last_packet_age_s}'` twice → `last_seq` rises; `az containerapp logs show -g $RG -n $APP --tail 30` → ingest start line; 2nd Strategist `agent_calls` row has `cache_read_tok > 0` (local) |
 | CP3 a directive (or `admin mission start`) → `FUELED`; money moves once | S1, S3 | `.missions[]` → `FUELED` with `receipt:` evidence; `m:LM-…:fuel:1 \| confirmed` with 4 matched `batch_actions`; `.policy.violations_executed = 0`; `kill -9` daemon + resend → `"deduplicated": true`, cash dropped once; handover → `/status.lease.holder` is Azure |
 | CP4 Qualification and policy verification | S2, S3, S1 | `[.qualification[] \| select(.gate=="G3")]` → 1 row passed; `.calibration` → `CAL-1` + verdict; `approvals list` (via `az containerapp exec`) → `calibration:CAL-1`; `.swarm.tasks_by_role.strategist.done ≥ 3`; first `hitl_nominal` rows in `predictions` |

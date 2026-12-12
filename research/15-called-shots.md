@@ -34,11 +34,11 @@ Full rules: `13` §10.4. One row per metric; several rows may share a `subject_r
 | `asset_revenue` | Pricer (S4), at OPERATING | Pricer band for the lane and dish count (`[E2]`, duty band) | Mean revenue/tick over the first 30 OPERATING ticks |
 | `payback` | Pricer (S4), at capex | `[E3]` payback ticks ×(0.75, 1.25); `due_tick = made_tick + hi` | Ticks until attributable revenue ≥ capex |
 | `nev_experiment` | Pricer (S4), at experiment start | From the hypothesis (`02` §6) | ΔNEV from `nev_samples` |
-| `directive_forecast` | Grader module (S4), copied from each accepted directive's `forecast` | The Strategist's `forecast.lo`/`hi` (`14` §3.1) | Metric at `made_tick + horizon_ticks` |
+| `directive_forecast` | Grader module (S5), copied from each accepted directive's `forecast` | The Strategist's `forecast.lo`/`hi` (`14` §3.1) | Metric at `made_tick + horizon_ticks` |
 
 Metrics are snake_case with a unit suffix: `apoapsis_km`, `periapsis_km`, `max_q_kpa`, `orbit_ok`, `revenue_per_tick_usd`, `payback_ticks`, `delta_nev_usd`, `cash_usd`, `nev_usd`, `arrival_tick`.
 
-**Grading** (grader module inside `twin`, S4, every 5 s; writes only `status`, `observed_value`, `observed_ref`, `observed_tick`, `graded_tick`, `graded_ms`):
+**Grading** (grader module inside `twin`, S5, every 5 s; writes only `status`, `observed_value`, `observed_ref`, `observed_tick`, `graded_tick`, `graded_ms`):
 - `void` if `observed_tick <= made_tick`, or if the predicted event never happened.
 - `hit` iff `lo_value <= observed_value <= hi_value`.
 - `miss` otherwise, including a `payback` not paid back by `due_tick`.
@@ -54,7 +54,7 @@ About 3 person-hours in total (est.). It reuses the twin, sweep and calibration,
 | `predictions` DDL + counter `PR` in Phase 0 | S1 | in Phase 0 |
 | `hitl_nominal` / `hitl_seeded` hooks; `flight` hook at GO through `run_flight(..., wind_shear_ms=None)` (`13` §10.1) | S2 | about 0.5 h |
 | Directive `forecast` object, router check, C8 | S3 | about 0.75 h |
-| Pricer hooks, grader, panel; optional $ per graded decision from `agent_calls` | S4 | about 1.25 h |
+| Pricer hooks; grader, panel and optional $ per graded decision from `agent_calls` | S4 (hooks), S5 (grader, panel) | about 1.25 h |
 
 **Minimum evidence:** `hitl_nominal` at the first stand call, `flight` at the first GO, `asset_revenue` at the first OPERATING. Everything else is nice to have.
 
@@ -87,7 +87,7 @@ Flow: the CLI calls `POST /admin/chaos` on the daemon's localhost admin route �
 | Foundation: the CP3 restart and resend → `deduplicated: true` | S1 | (skeleton) |
 | `chaos kill` CLI, admin route, guards, `chaos_drills` row and receipt SQL | S1 | about 1.5 h |
 | Deploy config; `az containerapp exec` checked; supervisor restarts children on ACA | S3 | about 0.5 h |
-| Panel | S4 | about 0.5 h |
+| Panel | S5 | about 0.5 h |
 | Rehearsals (three passes in a row) and the REPLAY recording | S1 | 0.5 h |
 
 It reuses the supervisor, the leader lease and fencing, idempotency keys, the ingestor's cursor backfill, `launch_mission` (`13` §7.2) and the restart drill. Add "agents hold no key" to the receipt screen: the `agents` process env has no `sr-` token.
@@ -126,7 +126,7 @@ About 1.5 person-hours (est.), plus R6 v2. It reuses every existing gate: `13` �
 | `go_polls` DDL + counter `GP` in Phase 0 | S1 | in Phase 0 |
 | Row write: one INSERT of the votes the daemon already computes | S1 | about 0.5 h |
 | R6 v2 caution rule | S1 | about 0.5 h |
-| View | S4 | about 1 h |
+| View | S5 | about 1 h |
 
 ### 5.5 Data and acceptance criteria
 

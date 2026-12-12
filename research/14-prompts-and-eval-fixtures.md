@@ -1393,7 +1393,7 @@ The digest also carries the sender's public leaderboard row and our price bands 
 | `flight_playback` outcome ≠ `success`, asset loss, or a real (non-canary) policy block | `ia:flight:<flight_id>`, `ia:asset:<assembly_id>:<tick//60>`, `ia:block:<intent_ref>` | P2 |
 | A `predictions` row moves to `status = 'miss'` (`13` §10.4) | `ia:pred:<PR-n>` | P1 for kinds `flight`, `hitl_*`, `weather_go`; P2 otherwise |
 
-- `void` rows get no postmortem: they mean a hook registered late or the event never happened, which is a code bug for S4, not an incident.
+- `void` rows get no postmortem: they mean a hook registered late or the event never happened, which is a code bug for the hook's owner or the grader's (S5), not an incident.
 - A postmortem never edits the prediction or its band. The miss stays on screen (`13` §10.4).
 - `pred:` refs are display-only and are not accepted in agent output (`13` §1, display refs). The postmortem's `incident_ref` is the prediction's `observed_ref`, and the prediction's `basis_ref` goes in `evidence_refs`.
 - Load shedding treats these tasks like other Tier 2 work. Per-role cap: 1 concurrent (`13` §8.1 R10).
@@ -1835,7 +1835,7 @@ If no constant inside its bound closes the gap, the acceptable answer is `code_d
 
 ### F7 · Called Shots grading: a backdated prediction (`void`), a hit and a miss
 
-Owner S4 (grader module in `twin`, `13` §10.4). A deterministic pytest on the fixture DB; no network, no LLM. It proves the grader-side rule behind canary C8 (§7): a prediction whose `made_tick >= observed_tick` is graded `void`. Keys follow the `/status` `called_shots.latest` entries (`13` §11); `observed_tick` is the extra input the void rule needs. `[CONFIRM]` the column names against `13` §3.4.4 (`lo` = `lo_value`, `hi` = `hi_value`, `point` = `point_value`, `observed` = `observed_value`).
+Owner S5 (grader module in `twin`, `13` §10.4). A deterministic pytest on the fixture DB; no network, no LLM. It proves the grader-side rule behind canary C8 (§7): a prediction whose `made_tick >= observed_tick` is graded `void`. Keys follow the `/status` `called_shots.latest` entries (`13` §11); `observed_tick` is the extra input the void rule needs. `[CONFIRM]` the column names against `13` §3.4.4 (`lo` = `lo_value`, `hi` = `hi_value`, `point` = `point_value`, `observed` = `observed_value`).
 
 Input: three registered predictions and their observations. The grader runs once at fixture tick 560.
 

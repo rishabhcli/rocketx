@@ -23,4 +23,4 @@ make run         # supervisor + six processes on http://localhost:8080 (/healthz
 make docker-build && make docker-run
 ```
 
-Read [CLAUDE.md](CLAUDE.md) before writing code: it is the shared contract for every session. Contract changes go in [docs/CHANGES.md](docs/CHANGES.md).
+Read [CLAUDE.md](CLAUDE.md) before writing code: it is the shared contract for every session, including the commit rules. [TEAM.md](TEAM.md) says who owns which workstream and paths. Contract changes go in [docs/CHANGES.md](docs/CHANGES.md).
