@@ -38,11 +38,25 @@ def test_definitions_are_the_research_tools_in_card_order():
     research = {t["name"]: t for t in json.loads(pa.fenced_after(pa.RESEARCH_14.read_text(), "<!-- tools -->", "json"))}
     defs = T.definitions("engineer.flight")
     assert [d["name"] for d in defs] == ["trace_summary", "qual_results", "metric_series", "twin_run", "twin_run_summary"]
-    assert all(d == research[d["name"]] and d["strict"] is True for d in defs)
+    for d in defs:
+        if d["name"] in T.NON_STRICT:
+            assert "strict" not in d and d == {k: v for k, v in research[d["name"]].items() if k != "strict"}
+        else:
+            assert d == research[d["name"]] and d["strict"] is True
     assert [d["name"] for d in T.definitions("reviewer")] == ["qual_results", "twin_run_summary", "trace_summary",
                                                               "twin_run", "site_twin_run"]
     assert [d["name"] for d in T.definitions("engineer.calibration")] == ["twin_diff", "trace_summary", "twin_replay"]
     assert T.toolset_for(None, "strategist.directive", {"task_id": "AT-1", "role": "strategist"}) is None
+
+
+def test_twin_tools_are_not_strict_so_the_grammar_fits():
+    # The live API 400s the reviewer and engineer.flight requests with "The compiled grammar is too large ... reduce
+    # the number of strict tools" while twin_run and site_twin_run are strict; their bounds are checked here instead.
+    assert T.NON_STRICT == {"twin_run", "site_twin_run"}
+    for prompt_id in T.TOOLSETS:
+        for d in T.definitions(prompt_id):
+            assert ("strict" in d) is (d["name"] not in T.NON_STRICT), (prompt_id, d["name"])
+    assert all("strict" in d for d in json.loads((pa.PROMPTS_DIR / "tools.json").read_text()))
 
 
 def test_twin_run_stores_the_run_for_this_task(eng):

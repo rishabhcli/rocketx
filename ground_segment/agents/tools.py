@@ -42,6 +42,11 @@ CAL_CONSTANTS = ("max_q_limit_pa", "body_radius_m", "rot_vel_ms", "fairing_mass_
 UNCHANGED_ABS = 1e-3     # twin_diff shows values rounded to 3 decimals; that close to the twin's value = unchanged
 MAX_SERIES = 200
 
+# Sent without "strict": with them strict, the API 400s reviewer and engineer.flight requests ("The compiled grammar
+# is too large ... reduce the number of strict tools"). Their bounds are checked by the implementations below, and a
+# missing or malformed field comes back to the model as a tool error (gateway._run_tool).
+NON_STRICT = frozenset({"twin_run", "site_twin_run"})
+
 _DEFS: list[dict] | None = None
 
 
@@ -57,7 +62,8 @@ def definitions(prompt_id: str) -> list[dict]:
     if _DEFS is None:
         _DEFS = json.loads((pa.PROMPTS_DIR / "tools.json").read_text())
     by_name = {d["name"]: d for d in _DEFS}
-    return [by_name[n] for n in TOOLSETS.get(prompt_id, ())]
+    return [({k: v for k, v in by_name[n].items() if k != "strict"} if n in NON_STRICT else by_name[n])
+            for n in TOOLSETS.get(prompt_id, ())]
 
 
 def toolset_for(engine: Engine | None, prompt_id: str, task: Mapping[str, Any]):
