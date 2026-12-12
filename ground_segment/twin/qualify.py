@@ -150,6 +150,17 @@ def _unwrap(resp: dict) -> dict:
     return resp
 
 
+def _site_survived(d: dict) -> bool:
+    """Same rule as the daemon's stands.site_survived: live `survived`/`final_health`/`vm_fault`, else the
+    documented `outcome`/`min_health` shape."""
+    if "survived" in d:
+        health = d.get("final_health")
+        return (d.get("survived") is True and not d.get("vm_fault")
+                and isinstance(health, (int, float)) and float(health) >= SITE_MIN_HEALTH)
+    health = d.get("min_health")
+    return d.get("outcome") == "survived" and health is not None and float(health) >= SITE_MIN_HEALTH
+
+
 def _stand_g3(sr) -> tuple[str, bool, str | None, dict]:
     """(mode, passed, scenario, metrics) for one finished stand run. scenario = the daemon's label
     ("nominal", "seed1".., or the site scenario); R6 caution checks (LM- missions) get 'weather_go' (research/13)."""
@@ -169,12 +180,15 @@ def _stand_g3(sr) -> tuple[str, bool, str | None, dict]:
             metrics["error"] = d.get("error", d)
         scenario = "weather_go" if str(sr["mission_id"]).startswith("LM-") else label
         return "flight", ok_http and d.get("outcome") == "success", scenario, metrics
-    health = d.get("min_health")
-    metrics = {k: d.get(k) for k in ("outcome", "min_health", "diagnostic", "ticks") if k in d}
+    keys = ("outcome", "min_health", "diagnostic", "ticks",
+            # live autonomy response fields (SR-6): no outcome/min_health, survived + final_health instead
+            "survived", "final_health", "vm_fault", "overheat_ticks", "brownout_ticks", "max_bus_temp_k",
+            "min_bus_temp_k", "final_battery_kwh", "ticks_simulated", "fee_charged_usd")
+    metrics = {k: d.get(k) for k in keys if k in d}
     metrics.update(http_status=sr["http_status"], label=label)
     if not ok_http:
         metrics["error"] = d.get("error", d)
-    passed = ok_http and d.get("outcome") == "survived" and health is not None and float(health) >= SITE_MIN_HEALTH
+    passed = ok_http and _site_survived(d)
     return "site", passed, label or req.get("scenario", "lunar_night"), metrics
 
 
