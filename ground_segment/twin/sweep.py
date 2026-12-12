@@ -4,7 +4,9 @@ Seed 0 is nominal (1.0, 1.0, 0.0). Children are spawned with an empty environmen
 and the program sees only the VM builtins (vm.py).
 
 CLI:
-  python -m ground_segment.twin.sweep --payload 0 --seeds 50 --lat 28.57 --az 90 [--shear 15] [--source flight_sw/ascent_param.py]
+  python -m ground_segment.twin.sweep --payload 0 --seeds 50 [--spaceport earth_esrange] [--az -15] [--shear 15]
+  Site lat/elevation/corridor come from the catalog (simulator-specs/catalog.json); --lat/--elevation override.
+  Omitted --az = 90 clamped into the corridor, as the flight stand does.
 """
 from __future__ import annotations
 
@@ -18,6 +20,8 @@ from dataclasses import asdict, replace
 
 from .flight_twin import FlightConfig, FlightResult, g1_check, simulate
 from .physics import DEFAULT_CAL, Calibration
+
+HOME_SPACEPORT = "earth_esrange"   # whoami home_spaceport_id (2026-12-12)
 
 
 def dispersion(seed: int) -> tuple[float, float, float]:
@@ -114,17 +118,32 @@ def main(argv=None):
     ap.add_argument("--source", default="flight_sw/ascent_param.py")
     ap.add_argument("--payload", type=float, default=0.0)
     ap.add_argument("--seeds", type=int, default=50, help="seeds 1..N (seed 0 nominal is always added)")
-    ap.add_argument("--lat", type=float, default=28.57)
-    ap.add_argument("--az", type=float, default=90.0)
-    ap.add_argument("--elevation", type=float, default=0.0)
+    ap.add_argument("--spaceport", default=HOME_SPACEPORT, help="catalog earth_spaceports id")
+    ap.add_argument("--lat", type=float, default=None, help="override the spaceport latitude")
+    ap.add_argument("--az", type=float, default=None, help="launch azimuth; omitted = 90 clamped into the corridor")
+    ap.add_argument("--elevation", type=float, default=None, help="override the spaceport elevation")
     ap.add_argument("--shear", type=float, default=0.0, help="live wind_shear_ms")
     ap.add_argument("--target-alt", type=float, default=0.0)
     ap.add_argument("--max-q", type=float, default=None, help="override max_q_limit_pa")
     ap.add_argument("--json", action="store_true", help="print the full 14 §5.3 JSON")
     a = ap.parse_args(argv)
+    from .api import TwinInputError, spaceport
+    try:
+        port = spaceport(a.spaceport)
+    except TwinInputError as exc:
+        if a.lat is None:
+            ap.error(f"{exc}; or pass --lat and --elevation")
+        port = {"id": "manual", "lat_deg": a.lat, "elevation_m": a.elevation or 0.0,
+                "min_azimuth_deg": -360.0, "max_azimuth_deg": 360.0}
+    lat = port["lat_deg"] if a.lat is None else a.lat
+    elev = port["elevation_m"] if a.elevation is None else a.elevation
+    lo, hi = port["min_azimuth_deg"], port["max_azimuth_deg"]
+    az = min(max(90.0, lo), hi) if a.az is None else a.az
+    if not lo <= az <= hi:
+        ap.error(f"azimuth {az} outside {port['id']} corridor [{lo}, {hi}] (the stand answers 400)")
     source = open(a.source, encoding="utf-8").read()
     cal = DEFAULT_CAL if a.max_q is None else replace(DEFAULT_CAL, max_q_limit_pa=a.max_q)
-    cfg = FlightConfig(payload_t=a.payload, lat_deg=a.lat, azimuth_deg=a.az, elevation_m=a.elevation,
+    cfg = FlightConfig(payload_t=a.payload, lat_deg=lat, azimuth_deg=az, elevation_m=elev,
                        target_alt_m=a.target_alt, wind_shear_ms=a.shear)
     t0 = time.time()
     res = run_seeds(source, cfg, [0] + list(range(1, a.seeds + 1)), cal)
@@ -135,7 +154,8 @@ def main(argv=None):
     g2 = [r for r in out["seeds"] if r["seed"] != 0]
     g2_pass = sum(1 for r in g2 if r["g1_pass"])
     s0 = out["seeds"][0]
-    print(f"program {out['program_hash'][:19]}  payload {a.payload} t  shear {a.shear} m/s  lat {a.lat} az {a.az}")
+    print(f"program {out['program_hash'][:19]}  payload {a.payload} t  shear {a.shear} m/s  "
+          f"site {port['id']} lat {lat} elev {elev} az {az}")
     print(f"G1 nominal (seed 0): {'PASS' if s0['g1_pass'] else 'FAIL ' + s0['fail_reason']}  "
           f"peri {s0['periapsis_m'] / 1e3:.1f} km  apo {(s0['apoapsis_m'] or 0) / 1e3:.1f} km  e {s0['eccentricity']}  "
           f"peak Q {s0['peak_q_pa'] / 1e3:.1f} kPa  peak g {s0['peak_g']:.2f}  SECO t {s0['seco_t']}")
