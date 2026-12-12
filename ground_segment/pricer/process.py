@@ -73,7 +73,7 @@ def step(engine: Engine, state: State) -> dict:
             return out
         last = store.last_sampled_tick(conn)
         first_ever = last is None
-        start = (top if first_ever else last + 1)
+        start = (store.earliest_tick(conn) if first_ever else last + 1)   # backfill history on first run
         for t in range(start, top + 1):
             row = nev.build_sample(t, store.whoami_at_or_before(conn, t), store.telemetry_at(conn, t))
             if row:

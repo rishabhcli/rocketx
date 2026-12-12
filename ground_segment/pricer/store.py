@@ -26,6 +26,13 @@ def latest_tick(conn: Connection) -> int | None:
     return max(vals) if vals else None
 
 
+def earliest_tick(conn: Connection) -> int | None:
+    a = conn.execute(text("SELECT min(tick) FROM telemetry")).scalar()
+    b = conn.execute(text("SELECT min(tick) FROM world_snapshots WHERE source = 'whoami'")).scalar()
+    vals = [v for v in (a, b) if v is not None]
+    return min(vals) if vals else None
+
+
 def telemetry_at(conn: Connection, tick: int) -> dict | None:
     row = conn.execute(text("""
         SELECT cash_usd, credit_debt_usd, beamed_power_revenue_usd, orbital_compute_revenue_usd
