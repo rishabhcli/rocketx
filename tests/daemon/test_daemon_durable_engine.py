@@ -136,3 +136,81 @@ def test_env_selects_the_engine_and_falls_back_to_sql_without_a_transport(monkey
     assert durable_engine.from_env(engine) is None                  # no key: the SQL engine runs alone
     sync = durable_engine.from_env(engine, transport=FakeTransport())
     assert isinstance(sync, DurableSync)
+
+
+# ---- the MCP transport (live contract probed 2026-12-12: stateless JSON-RPC, errors as isError, upsert on object_key)
+
+import httpx
+
+from ground_segment.daemon.durable_engine import DurableUnavailable, McpDurableTransport
+
+
+def _mcp(handler):
+    calls = []
+
+    def wrapped(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        calls.append((request.headers, body))
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": handler(body["params"])})
+
+    t = McpDurableTransport("https://di.example/v1/mcp", "dik_test", "prj_1",
+                            client=httpx.Client(transport=httpx.MockTransport(wrapped)))
+    return t, calls
+
+
+def _ok(obj):
+    return {"content": [{"type": "text", "text": json.dumps(obj)}]}
+
+
+def test_start_run_creates_an_undertaking_and_returns_its_id():
+    t, calls = _mcp(lambda p: _ok({"type": "undertaking", "id": "und_1"}))
+    assert t.start_run(workflow="launch_mission", workflow_id="LM-1", input={"params": {}}, start_tick=10) == "und_1"
+    headers, body = calls[0]
+    assert headers["authorization"] == "Bearer dik_test" and headers["di-project"] == "prj_1"
+    assert body["method"] == "tools/call" and body["params"]["name"] == "di_undertaking_create"
+    args = body["params"]["arguments"]
+    assert args["kind"] == "run" and args["metadata"]["mission_id"] == "LM-1" and "LM-1" in args["title"]
+
+
+def test_append_step_upserts_a_checkpoint_keyed_by_the_dedupe_key():
+    t, calls = _mcp(lambda p: _ok({"id": "und_1.ckp.LM-1.event.3"}))
+    t.append_step("und_1", {"workflow_id": "LM-1", "event_seq": 3, "from_state": "BUILT", "to_state": "FUELED",
+                            "trigger": "fuel_receipts", "evidence_ref": "receipt:10:5", "idempotency_key": "m:LM-1:fuel:1",
+                            "dedupe_key": "LM-1:3"})
+    args = calls[0][1]["params"]["arguments"]
+    assert calls[0][1]["params"]["name"] == "di_cache_upsert"
+    assert args["undertaking_id"] == "und_1" and args["object_key"] == "LM-1:3" and args["object_type"] == "checkpoint"
+    assert args["issuer_class"] == "assistant_commitment"          # verified_receipt needs a connector receipt (live 403)
+    assert args["evidence_refs"] == ["receipt:10:5", "m:LM-1:fuel:1"]
+    assert args["title"] == "BUILT -> FUELED (fuel_receipts)"
+    assert args["status"] == "written"                              # live 400: checkpoint status is written|restored
+
+
+def test_an_iserror_result_raises_instead_of_passing_silently():
+    t, _ = _mcp(lambda p: {"content": [{"type": "text", "text": "Control Plane HTTP 403 authority_denied"}],
+                           "isError": True})
+    with pytest.raises(DurableUnavailable):
+        t.start_run(workflow="launch_mission", workflow_id="LM-1", input={}, start_tick=1)
+
+
+def test_credentials_come_from_env_else_from_the_space_race_whoami(monkeypatch):
+    for k in ("DURABLE_API_KEY", "DURABLE_ENDPOINT", "DURABLE_PROJECT_ID", "DURABLE_MCP_URL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SPACERACE_API_URL", "https://sr.example")
+    monkeypatch.setenv("SPACERACE_API_TOKEN", "sr-x")
+    seen = []
+
+    def whoami(request):
+        seen.append(request.headers["authorization"])
+        return httpx.Response(200, json={"company_id": "co-1", "durable_intelligence": {
+            "api_key": "dik_w", "api_url": "https://di.example", "mcp_url": "https://di.example/v1/mcp",
+            "project_id": "prj_w", "bound": True}})
+
+    creds = durable_engine.credentials(client=httpx.Client(transport=httpx.MockTransport(whoami)))
+    assert creds == {"api_key": "dik_w", "mcp_url": "https://di.example/v1/mcp", "project_id": "prj_w"}
+    assert seen == ["Bearer sr-x"]
+    monkeypatch.setenv("DURABLE_API_KEY", "dik_env")
+    monkeypatch.setenv("DURABLE_ENDPOINT", "https://di.env")
+    monkeypatch.setenv("DURABLE_PROJECT_ID", "prj_env")
+    assert durable_engine.credentials() == {"api_key": "dik_env", "mcp_url": "https://di.env/v1/mcp",
+                                            "project_id": "prj_env"}

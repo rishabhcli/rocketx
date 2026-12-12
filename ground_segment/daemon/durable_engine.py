@@ -17,6 +17,7 @@ import logging
 import threading
 from typing import Protocol
 
+import httpx
 from sqlalchemy import text
 from sqlalchemy.engine import Connection, Engine
 
@@ -24,7 +25,8 @@ from ground_segment.common import config, db
 
 log = logging.getLogger("daemon.durable")
 
-DURABLE_WORKFLOWS = ("launch_mission",)   # research/11 §3.3: other workflows may stay on SQL
+DURABLE_WORKFLOWS = ("launch_mission",)
+TIMEOUT_S = 2.0                           # research/13 §6: a Durable round trip must stay under 2 s   # research/11 §3.3: other workflows may stay on SQL
 
 
 class DurableTransport(Protocol):
@@ -35,15 +37,99 @@ class DurableTransport(Protocol):
         """At most once per step['dedupe_key']."""
 
 
-def transport_from_env() -> DurableTransport | None:
-    """The HTTP transport. Durable has not published its workflow API (no base URL, paths or SDK as of
-    2026-12-12), so there is nothing to call yet: we never guess endpoint names. Fill this in from Durable's
-    docs once DURABLE_ENDPOINT and DURABLE_API_KEY arrive."""
-    if not (config.get("DURABLE_ENDPOINT") and config.get("DURABLE_API_KEY")):
-        log.warning("durable_fallback reason=missing DURABLE_ENDPOINT or DURABLE_API_KEY using=sql")
+class DurableUnavailable(RuntimeError):
+    """Durable refused or failed a call. Its MCP server answers errors as HTTP 200 with isError, so check that."""
+
+
+class McpDurableTransport:
+    """Durable Intelligence over its MCP server (JSON-RPC tools/call; stateless, no session needed).
+
+    Live contract (probed 2026-12-12 against di.staging.nenya.durableintel.com):
+    - auth: Authorization: Bearer dik_..., plus the DI-Project: prj_... header;
+    - di_undertaking_create(kind="run", ...) returns {"id": "und_..."}: one undertaking per launch_mission;
+    - di_cache_upsert(object_type="checkpoint") is idempotent on object_key, so the step's dedupe_key is the key;
+    - issuer_class "verified_receipt" needs an authenticated connector receipt (403), so the daemon writes
+      as "assistant_commitment" and carries our receipt:/packet: refs in evidence_refs;
+    - failures come back as HTTP 200 with result.isError = true.
+    """
+
+    def __init__(self, mcp_url: str, api_key: str, project_id: str, *, client: httpx.Client | None = None):
+        self._url = mcp_url
+        self._headers = {"Authorization": f"Bearer {api_key}", "DI-Project": project_id,
+                         "Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        self._http = client or httpx.Client(timeout=TIMEOUT_S)
+        self._id = 0
+
+    def _call(self, tool: str, args: dict) -> dict:
+        self._id += 1
+        try:
+            r = self._http.post(self._url, headers=self._headers, json={
+                "jsonrpc": "2.0", "id": self._id, "method": "tools/call", "params": {"name": tool, "arguments": args}})
+        except httpx.HTTPError as e:
+            raise DurableUnavailable(f"{tool}: {e!r}") from e
+        if r.status_code != 200:
+            raise DurableUnavailable(f"{tool}: HTTP {r.status_code}")
+        body = r.text
+        if r.headers.get("content-type", "").startswith("text/event-stream"):
+            body = "\n".join(line[5:].strip() for line in body.splitlines() if line.startswith("data:"))
+        msg = json.loads(body)
+        if "error" in msg:
+            raise DurableUnavailable(f"{tool}: {msg['error']}")
+        res = msg.get("result") or {}
+        text_out = "".join(c.get("text", "") for c in res.get("content") or [] if c.get("type") == "text")
+        if res.get("isError"):
+            raise DurableUnavailable(f"{tool}: {text_out[:300]}")
+        return json.loads(text_out) if text_out else {}
+
+    def start_run(self, *, workflow: str, workflow_id: str, input: dict, start_tick: int) -> str:
+        out = self._call("di_undertaking_create", {
+            "kind": "run", "title": f"{workflow} {workflow_id}", "status": "running",
+            "goal": f"{workflow} {workflow_id} for {input.get('subject_ref') or workflow_id}",
+            "metadata": {"mission_id": workflow_id, "workflow": workflow, "start_tick": start_tick,
+                         "directive_id": input.get("directive_id"), "params": input.get("params")}})
+        if not out.get("id"):
+            raise DurableUnavailable(f"di_undertaking_create returned no id: {str(out)[:200]}")
+        return out["id"]
+
+    def append_step(self, run_id: str, step: dict) -> None:
+        self._call("di_cache_upsert", {
+            "undertaking_id": run_id, "object_key": step["dedupe_key"], "object_type": "checkpoint",
+            "title": f"{step['from_state']} -> {step['to_state']} ({step['trigger']})",
+            "issuer_class": "assistant_commitment", "issuer_actor": "daemon", "status": "written",   # checkpoint: written|restored
+            "subject_key": step["workflow_id"], "payload": step,
+            "evidence_refs": [r for r in (step.get("evidence_ref"), step.get("idempotency_key")) if r]})
+
+
+def credentials(client: httpx.Client | None = None) -> dict | None:
+    """Durable credentials: DURABLE_API_KEY / DURABLE_ENDPOINT (or DURABLE_MCP_URL) / DURABLE_PROJECT_ID from the
+    env, else the durable_intelligence block the Space Race server hands each team in GET /v1/company/whoami
+    (the daemon already holds that token, so Azure needs no extra secret). None if neither is available."""
+    key, project = config.get("DURABLE_API_KEY"), config.get("DURABLE_PROJECT_ID")
+    mcp = config.get("DURABLE_MCP_URL") or (config.get("DURABLE_ENDPOINT") and
+                                            config.get("DURABLE_ENDPOINT").rstrip("/") + "/v1/mcp")
+    if key and project and mcp:
+        return {"api_key": key, "mcp_url": mcp, "project_id": project}
+    url, token = config.get("SPACERACE_API_URL"), config.get("SPACERACE_API_TOKEN")
+    if not (url and token):
         return None
-    log.warning("durable_fallback reason=Durable workflow API shape not confirmed using=sql")
-    return None
+    try:
+        http = client or httpx.Client(timeout=TIMEOUT_S * 5)
+        r = http.get(url.rstrip("/") + "/v1/company/whoami", headers={"Authorization": f"Bearer {token}"})
+        di = (r.json() or {}).get("durable_intelligence") or {} if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError) as e:
+        log.warning("durable_credentials_unavailable error=%r", e)
+        return None
+    if not (di.get("api_key") and di.get("mcp_url") and di.get("project_id")):
+        return None
+    return {"api_key": di["api_key"], "mcp_url": di["mcp_url"], "project_id": di["project_id"]}
+
+
+def transport_from_env() -> DurableTransport | None:
+    creds = credentials()
+    if creds is None:
+        log.warning("durable_fallback reason=no Durable credentials (env or whoami) using=sql")
+        return None
+    return McpDurableTransport(creds["mcp_url"], creds["api_key"], creds["project_id"])
 
 
 def from_env(engine: Engine, transport: DurableTransport | None = None) -> "DurableSync | None":
