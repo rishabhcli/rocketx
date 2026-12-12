@@ -69,4 +69,35 @@ def test_ops_shows_stands_approvals_and_qualify_missions(client, engine):
 
 
 def test_ops_empty_db(client):
-    assert client.get("/ops").json() == {"stands": [], "stand_spend_usd": 0.0, "approvals": [], "qualify": []}
+    assert client.get("/ops").json() == {"stands": [], "stand_spend_usd": 0.0, "approvals": [], "qualify": [], "trace": []}
+
+
+def test_ops_decision_trace_links_forecast_batch_and_receipt(client, engine):
+    """Dhruva's economy handoff: the economic decision trace from forecast to batch and receipt."""
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO directives (directive_id, task_id, tick, status, directive_json, forecast_json, "
+                       "clamp_notes_json, expires_tick) VALUES ('D-1', 't', 5, 'applied', '{}', :f, '{}', 200)"),
+                  {"f": json.dumps({"nev_delta_usd": 250000.0, "basis_ref": "metric:payback"})})
+        c.execute(text("INSERT INTO missions (mission_id, workflow, subject_ref, state, state_since_tick, params_json, "
+                       "directive_id, created_ms, updated_ms) VALUES ('LM-D-1-0', 'launch_mission', 'LM-D-1-0', "
+                       "'FUELED', 9, '{}', 'D-1', :n, :n)"), {"n": NOW})
+        acts = [{"kind": "spot_trade", "commodity": "lox", "delta_tonnes": 415.0},
+                {"kind": "refuel_assembly", "assembly_id": "asm_1"}]
+        c.execute(text("INSERT INTO batches (batch_id, mission_id, step, attempt, actions_json, status, sent_tick, "
+                       "created_ms, updated_ms) VALUES ('m:LM-D-1-0:fuel:1', 'LM-D-1-0', 'fuel', 1, :a, 'confirmed', 8, :n, :n)"),
+                  {"a": json.dumps(acts), "n": NOW})
+        for i, ok in enumerate((1, 1)):
+            c.execute(text("INSERT INTO batch_actions (batch_id, action_index, kind, receipt_epoch, receipt_seq, "
+                           "receipt_ok) VALUES ('m:LM-D-1-0:fuel:1', :i, :k, 7, :s, :ok)"),
+                      {"i": i, "k": acts[i]["kind"], "s": 100 + i, "ok": ok})
+    trace = client.get("/ops").json()["trace"]
+    assert trace == [{"batch_id": "m:LM-D-1-0:fuel:1", "mission_id": "LM-D-1-0", "directive_id": "D-1",
+                      "forecast": {"nev_delta_usd": 250000.0, "basis_ref": "metric:payback"},
+                      "step": "fuel", "status": "confirmed", "sent_tick": 8, "actions": ["spot_trade", "refuel_assembly"],
+                      "receipts_ok": 2, "receipts_total": 2, "receipt_ref": "receipt:7:101"}]
+
+
+def test_mission_control_renders_desk_pnl_and_opportunities(client):
+    html = client.get("/").text
+    for needle in ('id="desk"', "compute_opportunities", "pnl_usd", "P&L unavailable", "hold_reasons", 'id="trace"'):
+        assert needle in html, needle

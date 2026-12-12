@@ -376,7 +376,30 @@ def ops_view(c) -> dict:
                             "ORDER BY event_seq DESC LIMIT 1"), {"m": m.mission_id}).scalar()
         qualify.append({"mission_id": m.mission_id, "program": m.subject_ref, "state": m.state,
                         "since_tick": int(m.state_since_tick), "evidence_ref": ev})
-    return {"stands": runs, "stand_spend_usd": float(spend), "approvals": approvals, "qualify": qualify}
+    return {"stands": runs, "stand_spend_usd": float(spend), "approvals": approvals, "qualify": qualify,
+            "trace": _trace(c)}
+
+
+def _trace(c) -> list[dict]:
+    """Economic decision trace (S4 handoff): directive forecast -> mission -> batch -> receipt."""
+    out = []
+    for b in _rows(c, """SELECT b.batch_id, b.mission_id, b.step, b.status, b.sent_tick, b.actions_json, m.directive_id,
+                                d.forecast_json
+                         FROM batches b
+                         LEFT JOIN missions m ON m.mission_id = b.mission_id
+                         LEFT JOIN directives d ON d.directive_id = m.directive_id
+                         WHERE b.canary = 0 ORDER BY b.created_ms DESC, b.batch_id LIMIT :n""", n=LIST_LIMIT):
+        acts = c.execute(text("SELECT receipt_epoch, receipt_seq, receipt_ok FROM batch_actions WHERE batch_id = :b "
+                              "ORDER BY action_index"), {"b": b.batch_id}).all()
+        got = [a for a in acts if a.receipt_seq is not None]
+        out.append({"batch_id": b.batch_id, "mission_id": b.mission_id, "directive_id": b.directive_id,
+                    "forecast": _json(b.forecast_json, {}) if b.forecast_json else None,
+                    "step": b.step, "status": b.status,
+                    "sent_tick": None if b.sent_tick is None else int(b.sent_tick),
+                    "actions": [str(a.get("kind")) for a in _json(b.actions_json, []) if isinstance(a, dict)],
+                    "receipts_ok": sum(1 for a in got if a.receipt_ok == 1), "receipts_total": len(acts),
+                    "receipt_ref": f"receipt:{got[-1].receipt_epoch}:{got[-1].receipt_seq}" if got else None})
+    return out
 
 
 @router.get("/ops")

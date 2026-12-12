@@ -58,6 +58,8 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 <section><h2>Policy</h2><div id="policy"></div></section>
 <section><h2>GO / NO-GO</h2><div id="gopoll"></div></section>
 <section class="wide"><h2>Test stands + approvals</h2><div id="ops"></div></section>
+<section class="wide"><h2>Desk + compute opportunities</h2><div id="desk"></div></section>
+<section class="wide"><h2>Decision trace (forecast → batch → receipt)</h2><div id="trace"></div></section>
 <section class="wide"><h2>Called Shots</h2><div id="shots"></div></section>
 <section><h2>Recovery</h2><div id="chaos"></div></section>
 <section><h2>Narrator</h2><div id="narr"></div></section>
@@ -207,10 +209,29 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
         : empty('No revenue yet. It starts when the first satellite is operating.')) +
       row('LLM spend (real $)', money(e.real_usd.llm_last_hour_usd) + ' last hour / ' + money(e.real_usd.llm_total_usd)));
   };
+  const renderDesk = e => {
+    const usd = v => v == null ? '–' : money(v);
+    // S4 handoff: measured P&L vs unavailable P&L; only eligible options are executable candidates
+    const d = e.desk || {};
+    const pnl = d.pnl_usd == null ? pill('P&L unavailable', 'warn')
+      : '<b class="' + (d.pnl_usd < 0 ? 'money-red' : '') + '">' + (d.pnl_usd < 0 ? '−' : '') + money(Math.abs(d.pnl_usd)) + '</b> ' + pill('measured', 'ok');
+    const opts = e.compute_opportunities || [];
+    const show = o => row('<b>' + esc(o.destination_node) + '</b> <span class="sub">' + esc(o.kit_blueprint_id) +
+        (o.as_of_tick == null ? '' : ' @' + esc(o.as_of_tick)) + '</span>',
+      usd(o.cost_usd) + ' · ' + (o.expected_revenue_per_tick_usd == null ? '– /tick' : money(o.expected_revenue_per_tick_usd) + '/tick') +
+      ' · payback ' + (o.payback_ticks == null ? '–' : esc(Math.round(o.payback_ticks)) + ' ticks') +
+      ' <span class="sub">cost basis ' + esc(o.launch_cost_source) + '</span>');
+    const ready = opts.filter(o => o.eligible === true), held = opts.filter(o => o.eligible !== true);
+    set('desk', row('desk exposure', usd(d.exposure_usd)) + row('desk P&amp;L', pnl) +
+      row('open orders / fills', esc(d.open_orders ?? 0) + ' / ' + esc(d.fills ?? 0)) +
+      '<h2>Executable candidates</h2>' + (ready.length ? ready.map(show).join('') : empty('None eligible.')) +
+      (held.length ? '<h2>On hold</h2>' + held.map(o => show(o) +
+        '<div class="sub">' + (o.hold_reasons || []).map(esc).join(' · ') + '</div>').join('') : ''));
+  };
   const pollEconomy = async () => {
     try {
       const r = await fetch('economy', {cache: 'no-store'});
-      if (r.ok) renderEconomy(await r.json());
+      if (r.ok) { const e = await r.json(); renderEconomy(e); renderDesk(e); }
     } catch (e) {}
   };
   pollEconomy();
@@ -241,10 +262,22 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
       (stands || '<div class="sub">No test-stand runs yet.</div>') +
       (appr ? '<h2>Waiting for a human</h2>' + appr : '');
   };
+  const renderTrace = o => {
+    const fc = f => f == null ? '<span class="sub">no forecast (human or reflex)</span>' :
+      '<span class="sub">forecast ' + Object.entries(f).filter(([k, v]) => typeof v === 'number').slice(0, 2)
+        .map(([k, v]) => esc(k) + ' ' + esc(Math.round(v).toLocaleString('en-US'))).join(', ') + '</span>';
+    document.getElementById('trace').innerHTML = o.trace.length ? o.trace.map(t =>
+      row((t.directive_id ? '<b>' + esc(t.directive_id) + '</b> ' + fc(t.forecast) + ' → ' : fc(null) + ' → ') +
+          esc(t.mission_id || '–') + ' → <b>' + esc(t.batch_id) + '</b> <span class="sub">' + esc(t.actions.join(', ')) + '</span>',
+        pill(t.status, t.status === 'confirmed' ? 'ok' : ['blocked', 'rejected', 'failed', 'partial'].includes(t.status) ? 'bad' : 'warn') +
+        ' ' + esc(t.receipts_ok) + '/' + esc(t.receipts_total) + ' ok' +
+        (t.receipt_ref ? ' <span class="sub">' + esc(t.receipt_ref) + '</span>' : ''))).join('')
+      : '<div class="sub">No batches yet. Every spend appears here from its forecast to its receipt.</div>';
+  };
   const pollOps = async () => {
     try {
       const r = await fetch('ops', {cache: 'no-store'});
-      if (r.ok) render(await r.json());
+      if (r.ok) { const o = await r.json(); render(o); renderTrace(o); }
     } catch (e) {}
   };
   pollOps();
