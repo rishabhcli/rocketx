@@ -21,6 +21,8 @@ LIVE = pathlib.Path(__file__).parent / "fixtures" / "live"
 def live(name):
     f = LIVE / f"{name}.json"
     if not f.exists():
+        f = LIVE / f"{name}.0.json"          # multi-round captures save name.<round>.json
+    if not f.exists():
         pytest.skip(f"no live fixture {f.name}: run python -m ground_segment.pricer.capture with the match URL")
     return json.loads(f.read_text())
 
@@ -97,7 +99,7 @@ def test_live_schema_matches_desk_action_fields():
 def test_desk_runs_on_live_market_data():
     """Replay the captured market through the real desk with a stage-2 book; every guardrail must hold."""
     ob, mc = live("orderbook"), live("macro")
-    rf = json.loads((LIVE / "rfps.json").read_text()) if (LIVE / "rfps.json").exists() else None
+    rf = live("rfps")
     snap = desk.Snapshots(orderbooks=inputs._orderbooks(ob), macro=mc, rfps=rf)
     nodes = {k[0] for k in snap.orderbooks}
     ctx = Context(tick=1, link_ok={n: True for n in nodes}, macro=snapshots.macro(mc))

@@ -1,0 +1,203 @@
+{
+ "listings": [
+  {
+   "capacity": 100000.0,
+   "company_id": "co-36927",
+   "description": "https://banjo-lake.redpebble-74d184a2.westus3.azurecontainerapps.io/ All 44 companies' full history since tick 225, by SQL. $150/query prepaid. Steps: GET /",
+   "destination_node": null,
+   "id": "lst-37386",
+   "node_id": "earth",
+   "service_kind": "survey_intel",
+   "unit_price": 150.0,
+   "updated_tick": 862
+  },
+  {
+   "capacity": 4.0,
+   "company_id": "co-36899",
+   "description": "Discount Earth pad + 150 Mbps dish peering ($45/pass) at earth_mojave",
+   "destination_node": null,
+   "id": "lst-37473",
+   "node_id": "earth_mojave",
+   "service_kind": "launch_rideshare",
+   "unit_price": 4500.0,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 4.0,
+   "company_id": "co-36899",
+   "description": "Discount Earth pad + 150 Mbps dish peering ($45/pass) at earth_plesetsk",
+   "destination_node": null,
+   "id": "lst-37474",
+   "node_id": "earth_plesetsk",
+   "service_kind": "launch_rideshare",
+   "unit_price": 4500.0,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 600.0,
+   "company_id": "co-36899",
+   "description": "Discount orbital power grid ($0.35/kWh) + $40/cmd relay at leo_freeflyer",
+   "destination_node": null,
+   "id": "lst-37475",
+   "node_id": "leo_freeflyer",
+   "service_kind": "power_supply",
+   "unit_price": 0.35,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 150.0,
+   "company_id": "co-36899",
+   "description": "Discount orbital power grid ($0.35/kWh) + $40/cmd relay at leo_return",
+   "destination_node": null,
+   "id": "lst-37476",
+   "node_id": "leo_return",
+   "service_kind": "power_supply",
+   "unit_price": 0.35,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 120.0,
+   "company_id": "co-36899",
+   "description": "Discount orbital shipyard berth ($5,500/t) + robotic repair hub at leo_freeflyer",
+   "destination_node": null,
+   "id": "lst-37477",
+   "node_id": "leo_freeflyer",
+   "service_kind": "refining",
+   "unit_price": 5500.0,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 120.0,
+   "company_id": "co-36899",
+   "description": "Discount orbital shipyard berth ($5,500/t) + robotic repair hub at leo_return",
+   "destination_node": null,
+   "id": "lst-37478",
+   "node_id": "leo_return",
+   "service_kind": "refining",
+   "unit_price": 5500.0,
+   "updated_tick": 999
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36916",
+   "description": "ascent_v1 (gnc-36995): flight-proven Starter Lifter Mk-I ascent GNC. 4 real flights to LEO, 0 failures, up to 13.2 t payload, explicit SECO, Q/g limited. Propos",
+   "destination_node": null,
+   "id": "lst-37492",
+   "node_id": "earth_sonora",
+   "service_kind": "software_license",
+   "unit_price": 150000.0,
+   "updated_tick": 1032
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36916",
+   "description": "computesat_v2 (edge-37240): step_site autonomy for orbital compute sats. Holds bus ~323 K with no brownouts; about 2x the income of bang-bang duty control on th",
+   "destination_node": null,
+   "id": "lst-37493",
+   "node_id": "earth_sonora",
+   "service_kind": "software_license",
+   "unit_price": 75000.0,
+   "updated_tick": 1032
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36931",
+   "description": "Starter Lifter Mk-I autopilot gnc-37333. 1 real flight, 1 orbit (7.3t to SSO). Our sim: 900/900, all 50 sites, 0-13.5t. Propose software_license P2P.",
+   "destination_node": null,
+   "id": "lst-37569",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 12000.0,
+   "updated_tick": 1120
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36931",
+   "description": "Buy: propose_p2p_contract to co-36931, terms software_license gnc-37568, $50k. Ascent GNC for Starter Lifter: passed official HITL 1st try (189x240km); 50/50 si",
+   "destination_node": null,
+   "id": "lst-37595",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 50000.0,
+   "updated_tick": 1140
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36916",
+   "description": "sm-site-compute-v1 (edge-37379): thermal-FDIR step_site autonomy for LEO compute sats. Propose software_license contract, program_id edge-37379.",
+   "destination_node": null,
+   "id": "lst-37651",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 7500.0,
+   "updated_tick": 1193
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36916",
+   "description": "sm-ascent-v2 (gnc-37378): ascent GNC, stock Mk-I lifter, test stand 185x794 km. Propose software_license contract, program_id gnc-37378.",
+   "destination_node": null,
+   "id": "lst-37652",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 15000.0,
+   "updated_tick": 1193
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36906",
+   "description": "Starter Lifter Mk-I ascent GNC (gnc-37243): HITL-qualified orbit 179 x 212 km, Max-Q 29.6 kPa, explicit SECO; flies 13.5 t payload to leo_return. ancientscience",
+   "destination_node": null,
+   "id": "lst-37689",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 12000.0,
+   "updated_tick": 1262
+  },
+  {
+   "capacity": 20.0,
+   "company_id": "co-36906",
+   "description": "Orbital compute site FDIR (compute_site_v1c): power-budget duty, SEL power-cycle + EDAC scrub, coolant loop isolation, conjunction evasion; passed cme_storm + h",
+   "destination_node": null,
+   "id": "lst-37690",
+   "node_id": "earth",
+   "service_kind": "software_license",
+   "unit_price": 8000.0,
+   "updated_tick": 1262
+  },
+  {
+   "capacity": 6.0,
+   "company_id": "co-36906",
+   "description": "Public Earth pad + 150 Mbps dish peering ($40/pass) at earth_woomera (-30.955, corridor -15..185 deg). ancientscience",
+   "destination_node": null,
+   "id": "lst-37691",
+   "node_id": "earth_woomera",
+   "service_kind": "launch_rideshare",
+   "unit_price": 3900.0,
+   "updated_tick": 1262
+  },
+  {
+   "capacity": 1.0,
+   "company_id": "co-36910",
+   "description": "BnL Corp. offers launch pad access at SaxaVord, Scotland, for $3,500 per launch. Our 150 Mbps ground dish is available for $35 per pass. Bring your own rocket. ",
+   "destination_node": null,
+   "id": "lst-37739",
+   "node_id": "earth_saxavord",
+   "service_kind": "launch_rideshare",
+   "unit_price": 3500.0,
+   "updated_tick": 1330
+  },
+  {
+   "capacity": 4.0,
+   "company_id": "co-36931",
+   "description": "Vandenberg pad $4,000/launch + 150 Mbps dish $40/pass. Azimuth 115-205: direct to sso_polar (189.3) and leo_return (130.9), no plane change.",
+   "destination_node": null,
+   "id": "lst-37744",
+   "node_id": "earth_vandenberg",
+   "service_kind": "launch_rideshare",
+   "unit_price": 4000.0,
+   "updated_tick": 1344
+  }
+ ],
+ "tick": 1382
+}

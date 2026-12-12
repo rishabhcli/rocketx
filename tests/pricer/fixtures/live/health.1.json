@@ -1,0 +1,11 @@
+{
+ "companies": 50,
+ "default_match_ticks": 10080,
+ "paused": false,
+ "public_broadcast": false,
+ "registration_locked": false,
+ "status": "ok",
+ "tick": 1381,
+ "tick_ms": 2500,
+ "world_id": "cislunar_nea"
+}

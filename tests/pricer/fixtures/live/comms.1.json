@@ -1,0 +1,7 @@
+{
+ "buffer_evicted_before_tick": 1366,
+ "messages": [],
+ "min_available_tick": 1366,
+ "retention_window_ticks": 16,
+ "tick": 1382
+}

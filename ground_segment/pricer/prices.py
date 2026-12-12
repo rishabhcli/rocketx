@@ -9,7 +9,7 @@ Imported in-process by the router and the Strategist digest:
 
 P = P_base / (1 + 0.65 * Q_world / Q_cap(tick)), portal physics §6. If the server
 publishes a live price we prefer it; otherwise we compute it from Q_world / Q_cap.
-The payload's field names are [CONFIRM] against /v1/schema: every lookup is in _curve().
+Field names confirmed against the live server on 2026-12-12 (macro.sectors.*); lookups in _curve().
 """
 from __future__ import annotations
 
@@ -41,13 +41,16 @@ def _first(d: dict, *keys):
 
 def _curve(macro: dict, name: str) -> dict | None:
     """Find one curve's numbers in the payload, whatever the exact nesting."""
-    for container in (macro, _first(macro, "curves", "demand", "demand_curves", "macro_economy", "exports") or {}):
+    containers = (macro.get("sectors"), (macro.get("macro_economy") or {}).get("sectors"), macro,
+                  _first(macro, "curves", "demand", "demand_curves", "exports"))
+    for container in (c for c in containers if isinstance(c, dict)):
         c = container.get(name) if isinstance(container, dict) else None
         if isinstance(c, dict):
-            return {"q_world": _first(c, "q_world", "Q_world", "world_supply", "supply"),
-                    "q_cap": _first(c, "q_cap", "Q_cap", "capacity"),
-                    "price": _first(c, "price", "p", "current_price", "price_usd"),
-                    "p_base": _first(c, "p_base", "base_price", "P_base")}
+            # live (confirmed): tick_world_supply, demand_capacity, clearing_price_usd, base_price_usd
+            return {"q_world": _first(c, "tick_world_supply", "q_world", "Q_world", "world_supply", "supply"),
+                    "q_cap": _first(c, "demand_capacity", "q_cap", "Q_cap", "capacity"),
+                    "price": _first(c, "clearing_price_usd", "price", "p", "current_price", "price_usd"),
+                    "p_base": _first(c, "base_price_usd", "p_base", "base_price", "P_base")}
     return None
 
 

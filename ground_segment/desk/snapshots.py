@@ -102,7 +102,7 @@ def rfps(payload: dict) -> list[Rfp]:
     for r in _f(payload, "rfps", "active", default=[]):
         out.append(Rfp(
             rfp_id=r["rfp_id"] if "rfp_id" in r else r["id"],
-            ceiling=float(_f(r, "ceiling", "max_payout", "ceiling_usd")),
+            ceiling=float(_f(r, "payout", "ceiling", "max_payout", "ceiling_usd")),   # live: "payout"
             bid_deadline_tick=int(r["bid_deadline_tick"]),
             status=r.get("status", "open"),
             bid_count=int(r.get("bid_count", 0)),
@@ -121,14 +121,19 @@ def listings(payload: dict) -> list[Listing]:
 
 
 def macro(payload: dict) -> dict[str, MacroCurve]:
-    # CONFIRM: curves keyed by name with q_world / q_cap.
-    curves = _f(payload, "curves", "demand", default=payload)
+    """Live shape (confirmed 2026-12-12): {"sectors": {name: {"tick_world_supply", "demand_capacity",
+    "clearing_price_usd", "base_price_usd", "saturation_ratio"}}}, also under macro_economy.sectors."""
+    curves = (payload.get("sectors") or (payload.get("macro_economy") or {}).get("sectors")
+              or _f(payload, "curves", "demand", default=payload))
     out = {}
     for name in ("beamed_energy", "orbital_compute", "zero_g_manufacturing", "rare_metals"):
         c = curves.get(name) if isinstance(curves, dict) else None
         if c:
-            out[name] = MacroCurve(name, float(_f(c, "q_world", "Q_world", default=0.0)),
-                                   float(_f(c, "q_cap", "Q_cap")), _f(c, "price", "p"))
+            q_cap = _f(c, "demand_capacity", "q_cap", "Q_cap")
+            if q_cap is None:
+                continue
+            out[name] = MacroCurve(name, float(_f(c, "tick_world_supply", "q_world", "Q_world", default=0.0)),
+                                   float(q_cap), _f(c, "clearing_price_usd", "price", "p"))
     return out
 
 

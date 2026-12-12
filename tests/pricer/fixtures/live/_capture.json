@@ -1,0 +1,24 @@
+{
+ "captured_ms": 1797105439873,
+ "status": {
+  "health#0": 200,
+  "event#0": 200,
+  "catalog#0": 200,
+  "macro#0": 200,
+  "orderbook#0": 200,
+  "rfps#0": 200,
+  "listings#0": 200,
+  "leaderboard#0": 200,
+  "comms#0": 200,
+  "schema#0": 200,
+  "openapi#0": 200,
+  "health#1": 200,
+  "macro#1": 200,
+  "orderbook#1": 200,
+  "rfps#1": 200,
+  "listings#1": 200,
+  "leaderboard#1": 200,
+  "comms#1": 200
+ },
+ "rounds": 2
+}
