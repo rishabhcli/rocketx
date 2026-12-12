@@ -25,6 +25,14 @@ FEE_USD = {"flight": 2000.0, "autonomy": 750.0}
 PATH = {"flight": "/v1/company/test-stand/flight", "autonomy": "/v1/company/test-stand/autonomy"}
 FREE_400 = {"bad_request", "unknown_program", "missing_program", "compile_error"}
 SUBMITTED_STALE_TICKS = 10      # a 'submitted' row this old (daemon died mid-call) becomes transport_unknown
+# research/13 section 5.1: these outcomes need a person (log level ERROR = the Mission Control alert strip)
+ALERT_REASON = {402: "cash below the stand fee", 503: "stand worker timeout or circuit breaker (refunded)",
+                401: "unauthorized: check the token or the site-password gate"}
+
+
+def _alert(sid: str, mission_id: str, label: str, code: int | None, status: str, reason: str) -> None:
+    log.error("stand_alert id=%s mission=%s label=%s http=%s status=%s reason=%s", sid, mission_id, label, code,
+              status, reason)
 
 
 class StandRunner:
@@ -82,6 +90,7 @@ class StandRunner:
         except httpx.TransportError as e:
             self._final(sid, "transport_unknown", None, {"error": repr(e)}, 0.0)
             log.warning("stand_transport_unknown id=%s mission=%s", sid, mission_id)
+            _alert(sid, mission_id, label, None, "transport_unknown", "no response: the fee may have been charged")
             return {"stand_run_id": sid, "status": "transport_unknown", "http_status": None, "response": {}}
         try:
             payload = r.json()
@@ -94,11 +103,18 @@ class StandRunner:
             status, cost = "done", 0.0          # a payload or program bug: the gate fails at $0
         elif code in (402, 429, 503):
             status, cost = "not_run", 0.0
+        elif code >= 500:
+            # Not in the 5.1 table. A gateway error may come after the worker ran and billed, so treat it like a
+            # reset: the charge is unknown and R8 counts the full fee. [CONFIRM] 500/502/504 billing on the live stand.
+            status, cost = "transport_unknown", 0.0
+            log.error("stand_unexpected_status id=%s status=%s", sid, code)
         else:
             status, cost = "not_run", 0.0
             log.error("stand_unexpected_status id=%s status=%s", sid, code)
         self._final(sid, status, code, payload, cost)
         log.info("stand_run id=%s kind=%s label=%s status=%s http=%s", sid, kind, label, status, code)
+        if code in ALERT_REASON or status == "transport_unknown" or (status == "not_run" and code != 429):
+            _alert(sid, mission_id, label, code, status, ALERT_REASON.get(code, "unexpected stand response"))
         return {"stand_run_id": sid, "status": status, "http_status": code, "response": payload}
 
 
@@ -107,6 +123,9 @@ def mark_stale_submitted(conn, tick: int) -> int:
     res = conn.execute(text("""UPDATE stand_runs SET status = 'transport_unknown', updated_ms = :t
                                WHERE status = 'submitted' AND created_tick <= :old"""),
                        {"t": db.now_ms(), "old": tick - SUBMITTED_STALE_TICKS})
+    if res.rowcount:
+        log.error("stand_alert stale_submitted n=%s tick=%s reason=daemon died mid-call; charge unknown",
+                  res.rowcount, tick)
     return res.rowcount
 
 
