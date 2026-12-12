@@ -49,6 +49,16 @@ def dish_gain(n_clusters: int, duty: float, q_rival: float = 0.0, q_cap: float =
             - cluster_revenue(n_clusters, 1, duty, q_rival, q_cap))
 
 
+def clusters_for_dish(duty: float, limit_ticks: float = 600.0, q_rival: float = 0.0, q_cap: float = 90.0,
+                      max_n: int = 12) -> int | None:
+    """Smallest cluster count at which a pad + dish pays back within limit_ticks (R16), or None."""
+    for n in range(1, max_n + 1):
+        g = dish_gain(n, duty, q_rival, q_cap)
+        if g > 0 and PAD_DISH_CAPEX_USD / g <= limit_ticks:
+            return n
+    return None
+
+
 def payback(capex_usd: float, revenue_per_tick_usd: float) -> float | None:
     """capex / revenue; None (NULL) when revenue <= 0 (research/13 §9.2)."""
     if revenue_per_tick_usd <= 0:
@@ -68,11 +78,22 @@ class Inputs:
     starter_flight_cost_usd: float | None = None   # receipts: propellant + pad fees of a flight
     starter_flight_ref: str | None = None
     starter_payload_value_usd: float | None = None
+    # Duty of each OPERATING cluster (GEO ~0.61, LEO ~0.43 on an Earth-built bus, [T3]). Empty = planning.
+    cluster_duties: list[float] | None = None
 
 
 ASSUMED_CLUSTER_CAPEX = 1_500_000.0    # placeholder until the kit's catalog cost is read
 ASSUMED_FLIGHT_COST = 1_000_000.0       # [E7] middle case
 ASSUMED_PAYLOAD_VALUE = 0.0
+GEO_DUTY, LEO_DUTY = 0.61, 0.43        # [T3] duties that hold 330 K on an Earth-built bus
+PLANNING_DUTY = GEO_DUTY               # policy: new clusters go to GEO when reachable
+
+
+def fleet_duty(duties: list[float] | None) -> tuple[float, str]:
+    """Average duty the dish would multiply: measured fleet if we have one, else the GEO-first plan."""
+    if duties:
+        return sum(duties) / len(duties), "asset_care"
+    return PLANNING_DUTY, "assumed"
 
 
 def _src(value, source):
@@ -106,10 +127,12 @@ def build_rows(tick: int, inputs: Inputs) -> list[dict]:
         add("b_compute", key, capex, rev, {**common, "duty": _src(duty, "assumed"),
                                            "capex_usd": _src(capex, capex_src)})
 
+    # Second dish: at the duty our clusters actually run (duty 1.0 overstated the gain 1.6-2.3x).
+    duty, duty_src = fleet_duty(inputs.cluster_duties)
     for n in (1, 2, 3):
-        gain = dish_gain(n, 1.0, q_rival, q_cap)
+        gain = dish_gain(n, duty, q_rival, q_cap)
         add("b_compute", f"second_pad_dish_n{n}", PAD_DISH_CAPEX_USD, gain,
-            {**common, "clusters_served": _src(n, "assumed"), "duty": _src(1.0, "assumed"),
+            {**common, "clusters_served": _src(n, "assumed"), "duty": _src(round(duty, 3), duty_src),
              "capex_usd": _src(PAD_DISH_CAPEX_USD, "catalog")})
 
     flight = inputs.starter_flight_cost_usd or ASSUMED_FLIGHT_COST

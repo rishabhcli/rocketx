@@ -40,6 +40,16 @@ def payback_inputs(conn, tick: int) -> payback.Inputs:
             inp.q_world_compute = float(c["q_world"] or 0.0)
             inp.q_cap_compute = float(c["q_cap"])
             inp.macro_tick = mtick
+    # Our operating clusters and the duty each can hold (GEO 0.61, LEO 0.43 on an Earth-built bus).
+    from sqlalchemy import text as _t
+    duties = []
+    for (subj,) in conn.execute(_t("SELECT subject_ref FROM missions WHERE workflow = 'asset_care' "
+                                   "AND state = 'OPERATING' AND canary = 0")):
+        node = conn.execute(_t("SELECT node_id FROM assembly_telemetry WHERE assembly_id = :a ORDER BY tick DESC "
+                               "LIMIT 1"), {"a": subj}).scalar() or ""
+        duties.append(payback.GEO_DUTY if "geo" in node else payback.LEO_DUTY)
+    inp.cluster_duties = duties or None
+    inp.our_clusters = len(duties)
     # Kit cost from the catalog the world cache stored (section 'modules'), sized like the kit table.
     mods = store.catalog_section(conn, "modules")
     if mods:
