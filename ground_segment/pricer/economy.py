@@ -117,12 +117,9 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     nev = float(s["nev_usd"]) if s and s["nev_usd"] is not None else None
     nev_source = (s or {}).get("source", "nev_samples") if s else None
 
-    # Money already spoken for
-    committed = 0.0
-    for wf, state, params in conn.execute(text("SELECT workflow, state, params_json FROM missions WHERE canary = 0")):
-        p = _j(params) or {}
-        if wf in ("launch_mission", "capex") and state not in TERMINAL:
-            committed += max(0.0, float(p.get("max_spend_usd") or 0) - float(p.get("spent_usd") or 0))
+    # Money already spoken for (unknown mission budgets count as the full cap, same rule as the desk)
+    from ..desk.inputs import DEFAULT_MISSION_CAP, committed_budget
+    committed, unknown_budgets, _, _ = committed_budget(conn, float(pol.get("per_mission_cap_usd", DEFAULT_MISSION_CAP)))
     escrow_orders = 0.0
     for side, px, q, rem in conn.execute(text(
             "SELECT side, limit_price_usd, quantity_t, remaining_t FROM orders WHERE status IN ('open','resting','partially_filled')")):
@@ -199,6 +196,7 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
             "nev_change_pct": round(100 * (nev - float(first[1])) / float(first[1]), 2)
             if first and first[1] and nev is not None else None,
             "reserve_floor_usd": reserve, "committed_missions_usd": round(committed, 2),
+            "missions_with_unknown_budget": unknown_budgets,
             "escrow_orders_usd": round(escrow_orders, 2), "escrow_rfp_bonds_usd": round(escrow_bonds, 2),
             "free_cash_usd": round(free, 2), "net_burn_per_tick_usd": burn, "runway_ticks_to_reserve": runway,
             "halt": pol.get("halt", 0) == 1, "tier2_unlocked": pol.get("tier2_unlocked", 0) == 1,
