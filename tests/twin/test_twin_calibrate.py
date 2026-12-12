@@ -118,10 +118,11 @@ def _stand_response(case_cal_constants, source):
 
 
 def _insert_stand_run(eng, sr_id, program_hash, source, response, *, seed=None, tick=101, mission="QP-1"):
-    req = {"blueprint_id": "bp_starter_lifter_mk1", "phase": "ascent", "spaceport_id": "test_polar",
-           "launch_azimuth_deg": -15.0, "payload_mass_t": 9.25, "wind_shear_ms": 9.0, "script": source}
+    body = {"blueprint_id": "bp_starter_lifter_mk1", "phase": "ascent", "spaceport_id": "test_polar",
+            "launch_azimuth_deg": -15.0, "payload_mass_t": 9.25, "wind_shear_ms": 9.0, "script": source}
     if seed is not None:
-        req["dispersion_seed"] = seed
+        body["dispersion_seed"] = seed
+    req = {"label": "nominal" if seed is None else f"seed{seed}", "body": body}   # daemon/stands.py format
     with eng.begin() as c:
         c.execute(text(
             "INSERT INTO stand_runs (stand_run_id, kind, program_hash, mission_id, fencing_token, request_json, status, "
@@ -138,6 +139,9 @@ def test_twin_calibrate_end_to_end(db_url):
                          db_url=db_url, wind_shear_ms=9.0)
     assert res["status"] == "draft"
     h = res["program_hash"]
+    with eng.connect() as c:
+        env = json.loads(c.execute(text("SELECT envelope_json FROM programs WHERE program_hash = :h"), {"h": h}).scalar())
+    assert env["wind_shear_ms"] == 9.0      # the daemon sends this as the stand's wind_shear_ms
 
     # Called Shots: registered when G2 passed, before any stand run (made_tick 100 < stand tick 101)
     with eng.connect() as c:
@@ -162,7 +166,7 @@ def test_twin_calibrate_end_to_end(db_url):
         g3 = c.execute(text("SELECT passed, scenario, run_ref, cost_usd FROM qual_results WHERE gate = 'G3'")).first()
         cal1 = c.execute(text("SELECT verdict, diff_json, constants_json FROM twin_calibrations "
                               "WHERE calibration_id = 'CAL-1'")).first()
-    assert (g3.passed, g3.scenario, g3.run_ref, g3.cost_usd) == (1, None, "SR-1", 2000.0)
+    assert (g3.passed, g3.scenario, g3.run_ref, g3.cost_usd) == (1, "nominal", "stand:SR-1", 2000.0)
     diff = json.loads(cal1.diff_json)
     assert cal1.verdict == "out_of_tolerance"
     assert "max_q_limit_pa: twin 52000 != stand 54000" in diff["violations"]
@@ -234,4 +238,4 @@ def test_twin_calibrate_site_stand_run_g3(db_url):
         rows = c.execute(text("SELECT run_ref, mode, scenario, passed FROM qual_results WHERE gate = 'G3' "
                               "ORDER BY run_ref")).all()
     assert len(made) == 2
-    assert [tuple(r) for r in rows] == [("SR-7", "site", "high_heat", 1), ("SR-8", "site", "high_heat", 0)]
+    assert [tuple(r) for r in rows] == [("stand:SR-7", "site", "high_heat", 1), ("stand:SR-8", "site", "high_heat", 0)]

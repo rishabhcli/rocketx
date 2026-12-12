@@ -143,7 +143,10 @@ _EVENT_RE = re.compile(r"T\+\s*([0-9]+(?:\.[0-9]+)?)\s*s\b(.*)", re.IGNORECASE)
 
 def _unwrap(response) -> dict:
     d = response if isinstance(response, dict) else {}
-    return d["data"] if isinstance(d.get("data"), dict) else d
+    for k in ("data", "result"):   # flat, or wrapped as the daemon's outcome_passed also accepts
+        if isinstance(d.get(k), dict):
+            return d[k]
+    return d
 
 
 def hitl_trace(response) -> dict:
@@ -274,8 +277,26 @@ def _loads(s) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+def stand_request(request_json) -> dict:
+    """The stand request body. The daemon stores {"label": ..., "body": {...}} (daemon/stands.py); a flat body
+    is accepted too. The label ("nominal", "seed1"...) is copied in as "_label"."""
+    req = _loads(request_json) if not isinstance(request_json, dict) else request_json
+    if isinstance(req.get("body"), dict):
+        return {**req["body"], "_label": req.get("label")}
+    return req
+
+
+def stand_seed(req: dict) -> int | None:
+    """None for a nominal run, else the dispersion seed."""
+    seed = req.get("dispersion_seed", req.get("seed"))
+    if seed is None and str(req.get("_label") or "").startswith("seed"):
+        seed = req["_label"][4:]
+    return None if seed is None else int(seed)
+
+
 def stand_case(conn, stand_run_id: str) -> dict:
-    """Everything needed to replay a flight-stand run on the twin."""
+    """Everything needed to replay a flight-stand run on the twin. Takes SR-n or a G3 run_ref stand:SR-n."""
+    stand_run_id = stand_run_id.removeprefix("stand:")
     from .api import spaceport
     from .sweep import HOME_SPACEPORT
     sr = conn.execute(text("SELECT stand_run_id, kind, program_hash, request_json, response_json, status "
@@ -284,7 +305,7 @@ def stand_case(conn, stand_run_id: str) -> dict:
         raise CalibrationError(f"no stand run {stand_run_id}")
     if sr["kind"] != "flight":
         raise CalibrationError(f"{stand_run_id} is a {sr['kind']} stand run, not flight")
-    req, resp = _loads(sr["request_json"]), _loads(sr["response_json"])
+    req, resp = stand_request(sr["request_json"]), _loads(sr["response_json"])
     prog = conn.execute(text("SELECT source_text, envelope_json FROM programs WHERE program_hash = :h"),
                         {"h": sr["program_hash"]}).mappings().first()
     env = _loads(prog["envelope_json"]) if prog else {}
@@ -306,7 +327,7 @@ def stand_case(conn, stand_run_id: str) -> dict:
             "spaceport_id": port_id, "lat_deg": float(port["lat_deg"]), "elevation_m": float(port.get("elevation_m", 0.0)),
             "launch_azimuth_deg": float(az), "target_alt_m": float(target or 0.0),
             "wind_shear_ms": None if shear is None else float(shear),
-            "seed": int(req.get("dispersion_seed", req.get("seed", 0)) or 0), "hitl": hitl}
+            "seed": stand_seed(req) or 0, "hitl": hitl}
 
 
 def replay(case: dict, cal: Calibration) -> tuple[FlightResult, FlightConfig]:
