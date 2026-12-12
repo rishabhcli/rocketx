@@ -7,9 +7,10 @@ DRAFT -G0-> LINT_OK -G1-> TWIN_OK -G2-> SWEEP_OK -G2R-> REVIEW_OK -stands-> HITL
                                                                                    \\-> CALIBRATION_PENDING -> RELEASED
 Any failing gate -> REJECTED.
 
-At REVIEW_OK the pipeline's G3 row for each finished stand run (run_ref = SR-n) is the verdict, the same rows the
-GO poll's stand station reads; the daemon's own read of the response only decides whether to spend on the next run
-before that row exists.
+SWEEP_OK moves on the review itself (a 'review' wf_signals row, dedupe_key = the review id; a reject of a patch the
+router parked -> PARKED) or on the pipeline's G2R mirror of it, whichever comes first. At REVIEW_OK the pipeline's
+G3 row for each finished stand run (run_ref = SR-n) is the verdict, the same rows the GO poll's stand station reads;
+the daemon's own read of the response only decides whether to spend on the next run before that row exists.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import json
 
 from ground_segment.daemon import policy
 from ground_segment.daemon.stands import FEE_USD, outcome_passed
-from ground_segment.daemon.workflow import Block, Checkpoint, Note, StandRequest
+from ground_segment.daemon.workflow import Block, Checkpoint, ConsumeSignal, Note, StandRequest
 
 GATE_STEPS = (("DRAFT", "G0", "LINT_OK"), ("LINT_OK", "G1", "TWIN_OK"), ("TWIN_OK", "G2", "SWEEP_OK"),
               ("SWEEP_OK", "G2R", "REVIEW_OK"))
@@ -139,6 +140,18 @@ def advance(mission: dict, params: dict, world: dict, batches: dict, signals: li
         return _hold("guard:program", "programs row missing", f"mission:{mid}", params)
     qual = world.get("qual", {})          # gate -> newest 'done' row
     tick = int(world.get("tick", mission.get("state_since_tick") or 0))
+
+    if state == "SWEEP_OK":
+        for s in signals:
+            if s["signal_name"] != "review":
+                continue
+            try:
+                p = json.loads(s["payload_json"] or "{}")
+            except ValueError:
+                p = {}
+            to = "REVIEW_OK" if p.get("decision") == "approve" else ("PARKED" if p.get("parked") else "REJECTED")
+            trigger = "review_approve" if to == "REVIEW_OK" else "review_reject"
+            return [Checkpoint(to, trigger, evidence_ref=p.get("review_id"), detail=p), ConsumeSignal(s["signal_id"])]
 
     for frm, gate, to in GATE_STEPS:
         if state == frm:

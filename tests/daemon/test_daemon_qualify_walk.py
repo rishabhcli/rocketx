@@ -175,6 +175,41 @@ def to_sweep_ok(w, h="sha256:asc", mode="flight", shear=6.5):
     assert w.state() == "SWEEP_OK"
 
 
+def test_flight_walk_draft_to_released_on_fixture_rows(engine):
+    w = World(engine)
+    w.program("sha256:asc", patch_ref="human:1")
+    to_sweep_ok(w)
+
+    w.review("R-1", "program", "sha256:asc")              # the router writes the review; the daemon records a signal
+    w.tick_once()
+    assert w.state() == "REVIEW_OK"
+    assert w.q("SELECT signal_name, dedupe_key, consumed FROM wf_signals") == [("review", "R-1", 1)]
+
+    w.tick_once(6)
+    bodies = [b for _, b in w.calls]
+    assert [(b.get("dispersion_seed"), b.get("wind_shear_ms")) for b in bodies] == [
+        (None, None), (1, 6.5), (2, 6.5), (3, 6.5)]          # nominal leaves shear to the server; seeds send the G2 sweep's
+    assert all(b["payload_mass_t"] == 9.25 and b["spaceport_id"] == "earth_esrange" and b["launch_azimuth_deg"] == -15.0
+               and b["script"] == SRC and b["blueprint_id"] == BP for b in bodies)
+    assert w.state() == "CALIBRATION_PENDING"
+    g3 = w.q("SELECT qual_id FROM qual_results WHERE gate = 'G3' ORDER BY created_ms, qual_id")
+    ev = w.q("SELECT evidence_ref FROM mission_events WHERE to_state = 'HITL_OK'")
+    assert ev == [(f"qual:{g3[-1][0]}",)]
+
+    w.calibration("CAL-1", f"qual:{g3[0][0]}")            # the pipeline locks the calibration built from the nominal run
+    w.tick_once()
+    assert w.state() == "CALIBRATION_PENDING"             # waits for G1 + G2 re-run on the calibrated twin
+    at = db.now_ms() + 1000
+    w.qual("sha256:asc", "G1", at=at)
+    w.qual("sha256:asc", "G2", at=at)
+    w.tick_once()
+    assert w.state() == "RELEASED"
+    assert w.trail() == ["LINT_OK", "TWIN_OK", "SWEEP_OK", "REVIEW_OK", "HITL_OK", "CALIBRATION_PENDING", "RELEASED"]
+    assert w.q("SELECT status FROM programs") == [("draft",)]   # programs.status is the pipeline's to write
+    w.tick_once(3)
+    assert len(w.calls) == 4
+
+
 def test_seeded_runs_send_the_g2_sweep_wind_shear(engine):
     """research/13 10.4: hitl_seeded shots come from the G2 sweep, so seeds 1-3 must run at the sweep's shear."""
     w = World(engine)
@@ -307,4 +342,45 @@ def test_site_walk_four_scenarios_to_released(engine):
     assert all(b == {"code": SRC, "scenario": b["scenario"], "ticks": 72, "seed": 42} for _, b in w.calls)
     assert w.state() == "RELEASED"                         # site programs skip calibration in Tier 1
 
+
+def test_review_reject_rejects(engine):
+    w = World(engine)
+    w.program("sha256:asc", patch_ref="human:1")
+    to_sweep_ok(w)
+    w.review("R-9", "program", "sha256:asc", decision="approve", canary=1)   # a canary review is never a signal
+    w.tick_once()
+    assert w.state() == "SWEEP_OK" and w.q("SELECT count(*) FROM wf_signals") == [(0,)]
+    w.review("R-1", "program", "sha256:asc", decision="reject")
+    w.tick_once()
+    assert w.state() == "REJECTED"
+    assert w.q("SELECT trigger_name, evidence_ref FROM mission_events WHERE to_state = 'REJECTED'") == [
+        ("review_reject", "R-1")]
+
+
+def test_review_reject_of_a_parked_patch_parks(engine):
+    w = World(engine)
+    w.patch("P-3", status="parked")                        # the router parked it after round 3
+    w.program("sha256:p3", patch_ref="P-3")
+    w.tick_once()
+    for gate in ("G0", "G1"):
+        w.qual("sha256:p3", gate)
+    w.sweep("sha256:p3", 4.0)
+    w.tick_once(3)
+    assert w.state() == "SWEEP_OK"
+    w.review("R-2", "patch", "P-3", decision="reject")
+    w.tick_once()
+    assert w.state() == "PARKED"
+    assert w.calls == []
+
+
+def test_canary_programs_never_start_a_workflow(engine):
+    w = World(engine)
+    w.patch("P-7", canary=1)
+    w.patch("SP-2", canary=1, table="site_patches")
+    w.program("sha256:c5", patch_ref="P-7")
+    w.program("sha256:c7", mode="site", env={}, patch_ref="SP-2")
+    w.program("sha256:real", patch_ref="human:1")
+    w.tick_once(3)
+    assert w.q("SELECT mission_id, subject_ref FROM missions") == [("QP-1", "program:sha256:real")]
+    assert w.q("SELECT count(*) FROM stand_runs") == [(0,)]
 

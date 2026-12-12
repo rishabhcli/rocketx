@@ -81,6 +81,9 @@ def start_qualifications(conn: Connection, wf: SqlWorkflows, tick: int) -> list[
         WHERE p.status = 'draft'
           AND NOT EXISTS (SELECT 1 FROM missions m WHERE m.workflow = 'qualify_program'
                           AND m.subject_ref = 'program:' || p.program_hash)
+          AND NOT EXISTS (SELECT 1 FROM patches x WHERE x.patch_id = p.patch_ref AND x.canary = 1)
+          AND NOT EXISTS (SELECT 1 FROM site_patches x WHERE x.patch_id = p.patch_ref AND x.canary = 1)
+          AND (p.patch_ref IS NULL OR p.patch_ref NOT LIKE 'canary:%')
         ORDER BY p.created_ms, p.program_hash""")).mappings().all()
     for r in rows:
         mid = f"QP-{db.next_counter(conn, 'QP')}"
@@ -134,6 +137,7 @@ class Executor:
     def run(self, conn: Connection, tick: int, fencing_token: int, now_ms: int | None = None) -> list[dict]:
         self.stand_requests = []
         start_qualifications(conn, self.wf, tick)
+        qualify_inputs.record_review_signals(conn, self.wf)
         base = policy.build_world(conn, now_ms)
         base["tick"] = tick
         base["dispatch_enabled"] = self.dispatch_enabled

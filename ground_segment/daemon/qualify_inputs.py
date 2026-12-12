@@ -14,6 +14,9 @@ from sqlalchemy.engine import Connection
 
 log = logging.getLogger("daemon.qualify")
 
+PARKED_SQL = {"patch": "SELECT 1 FROM patches WHERE patch_id = :s AND status = 'parked'",
+              "site_patch": "SELECT 1 FROM site_patches WHERE patch_id = :s AND status = 'parked'"}
+
 
 def _loads(s: str | None) -> dict:
     try:
@@ -21,6 +24,33 @@ def _loads(s: str | None) -> dict:
     except ValueError:
         return {}
     return v if isinstance(v, dict) else {}
+
+
+def record_review_signals(conn: Connection, wf) -> list[str]:
+    """Section 7: each router-written review of a qualifying program becomes one wf_signals row ('review',
+    dedupe_key = the review id). A review names its program as subject_kind 'program' + program_hash (human
+    programs, rv:program:<hash>:1) or 'patch' / 'site_patch' + programs.patch_ref. Canary reviews never signal.
+    'parked' records whether the router parked the patch (after fix round 3), which turns a reject into PARKED."""
+    rows = conn.execute(text("""
+        SELECT m.mission_id, r.review_id, r.decision, r.subject_kind, r.subject_id
+        FROM missions m
+        JOIN programs p ON m.subject_ref = 'program:' || p.program_hash
+        JOIN reviews r ON r.canary = 0
+             AND ((r.subject_kind = 'program' AND r.subject_id = p.program_hash)
+               OR (r.subject_kind IN ('patch', 'site_patch') AND r.subject_id = p.patch_ref))
+        WHERE m.workflow = 'qualify_program' AND m.canary = 0 AND m.state NOT IN ('RELEASED', 'REJECTED', 'PARKED')
+          AND NOT EXISTS (SELECT 1 FROM wf_signals s WHERE s.dedupe_key = r.review_id)
+        ORDER BY r.created_ms, r.review_id""")).mappings().all()
+    out = []
+    for r in rows:
+        sql = PARKED_SQL.get(r["subject_kind"])
+        parked = sql is not None and conn.execute(text(sql), {"s": r["subject_id"]}).first() is not None
+        payload = {"review_id": r["review_id"], "decision": r["decision"], "subject_kind": r["subject_kind"],
+                   "subject_id": r["subject_id"], "parked": parked}
+        if wf.signal(conn, r["mission_id"], "review", payload, dedupe_key=r["review_id"]):
+            out.append(r["review_id"])
+            log.info("review_signal mission=%s review=%s decision=%s", r["mission_id"], r["review_id"], r["decision"])
+    return out
 
 
 def locked_calibration(conn: Connection, blueprint_id: str | None) -> dict | None:
