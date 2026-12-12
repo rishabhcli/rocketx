@@ -15,7 +15,7 @@ import httpx
 from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
-from ground_segment.daemon import directives, receipts
+from ground_segment.daemon import approvals, directives, receipts, stands
 from ground_segment.daemon.admin import current_tick, make_app
 from ground_segment.daemon.dispatcher import Dispatcher
 from ground_segment.daemon.executor import Executor
@@ -31,12 +31,14 @@ def holder_id(boot_ms: int | None = None) -> str:
 
 
 class Daemon:
-    def __init__(self, engine: Engine, dispatcher: Dispatcher, holder: str):
+    def __init__(self, engine: Engine, dispatcher: Dispatcher, holder: str, stand_runner=None):
         self.engine = engine
         self.dispatcher = dispatcher
         self.holder = holder
         self.fencing_token: int | None = None
-        self.executor = Executor()
+        self.executor = Executor(dispatch_enabled=dispatcher.dispatch_enabled)
+        self.stand_runner = stand_runner or stands.StandRunner(engine, dispatcher.http,
+                                                               dispatch_enabled=dispatcher.dispatch_enabled)
 
     def tick_once(self) -> dict:
         with self.engine.begin() as c:
@@ -50,12 +52,16 @@ class Daemon:
         with self.engine.begin() as c:
             corr = receipts.correlate(c, tick)
         with self.engine.begin() as c:
+            stands.mark_stale_submitted(c, tick)
+            appr = approvals.sync(c, tick)
+        with self.engine.begin() as c:
             expanded = directives.expand(c, tick)
         with self.engine.begin() as c:
             missions = self.executor.run(c, tick, token)
+        stand_runs = [self.stand_runner.run(**r) for r in self.executor.stand_requests]
         sent = self.dispatcher.send_pending(tick, token)
-        return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "directives": expanded,
-                "missions": missions, "sent": sent}
+        return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "approvals": appr,
+                "directives": expanded, "missions": missions, "stand_runs": stand_runs, "sent": sent}
 
     def run_forever(self, period_s: float = 1.0) -> None:
         while True:

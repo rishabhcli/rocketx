@@ -66,6 +66,15 @@ class ConsumeSignal:
 
 
 @dataclass
+class StandRequest:
+    """Ask the stand runner for one paid run; executed after the executor's transaction commits."""
+    kind: str
+    label: str
+    body: dict
+    program_hash: str
+
+
+@dataclass
 class Timer:
     fire_tick: int
     signal_name: str

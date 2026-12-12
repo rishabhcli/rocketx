@@ -8,13 +8,13 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
-from ground_segment.daemon import dispatcher, launch_mission, policy
+from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_program
 from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, Note, SqlWorkflows,
-                                            batch_view, params_of)
+                                            StandRequest, batch_view, params_of)
 
 log = logging.getLogger("daemon.executor")
 
-REDUCERS = {"launch_mission": launch_mission.advance}
+REDUCERS = {"launch_mission": launch_mission.advance, "qualify_program": qualify_program.advance}
 
 
 def _programs(conn: Connection) -> list[dict]:
@@ -71,12 +71,68 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
     return w
 
 
+def start_qualifications(conn: Connection, wf: SqlWorkflows, tick: int) -> list[str]:
+    """Start rule (research/13 section 7.1): one QP-n per 'draft' programs row that has no mission yet."""
+    started = []
+    rows = conn.execute(text("""
+        SELECT p.program_hash, p.mode, p.phase, p.patch_ref FROM programs p
+        WHERE p.status = 'draft'
+          AND NOT EXISTS (SELECT 1 FROM missions m WHERE m.workflow = 'qualify_program'
+                          AND m.subject_ref = 'program:' || p.program_hash)
+        ORDER BY p.created_ms, p.program_hash""")).mappings().all()
+    for r in rows:
+        mid = f"QP-{db.next_counter(conn, 'QP')}"
+        wf.start(conn, "qualify_program", mid, f"program:{r['program_hash']}",
+                 {"program_hash": r["program_hash"], "mode": r["mode"], "phase": r["phase"], "patch_ref": r["patch_ref"]},
+                 start_tick=tick, state="DRAFT")
+        started.append(mid)
+        log.info("qualify_program_started mission=%s program=%s", mid, r["program_hash"])
+    return started
+
+
+def qualify_world(conn: Connection, base: dict, mission: dict, params: dict) -> dict:
+    w = dict(base)
+    h = params.get("program_hash")
+    p = conn.execute(text("SELECT program_hash, mode, phase, source_text, envelope_json, status FROM programs "
+                          "WHERE program_hash = :h"), {"h": h}).mappings().first()
+    if p is None:
+        w["program"] = None
+        return w
+    p = dict(p)
+    try:
+        p["envelope"] = json.loads(p.pop("envelope_json") or "{}")
+    except ValueError:
+        p["envelope"] = {}
+    w["program"] = p
+    cal = conn.execute(text("SELECT calibration_id, locked_ms FROM twin_calibrations WHERE verdict = 'locked' "
+                            "ORDER BY locked_ms DESC LIMIT 1")).mappings().first()
+    w["locked_calibration"] = dict(cal) if cal else None
+    qual = {}
+    for row in conn.execute(text("""SELECT qual_id, gate, passed, created_ms FROM qual_results
+                                    WHERE program_hash = :h AND status = 'done' ORDER BY created_ms, qual_id"""),
+                            {"h": h}).mappings():
+        qual[row["gate"]] = dict(row)
+        if cal and cal["locked_ms"] is not None and row["created_ms"] > cal["locked_ms"] and row["gate"] in ("G1", "G2"):
+            qual[f"{row['gate']}_after_lock"] = dict(row)
+    w["qual"] = qual
+    w["stands"] = qualify_program.parse_stand_rows(conn.execute(text(
+        "SELECT * FROM stand_runs WHERE mission_id = :m ORDER BY created_ms, stand_run_id"),
+        {"m": mission["mission_id"]}).mappings().all())
+    return w
+
+
 class Executor:
-    def __init__(self, wf: SqlWorkflows | None = None):
+    def __init__(self, wf: SqlWorkflows | None = None, dispatch_enabled: bool = False):
         self.wf = wf or SqlWorkflows()
+        self.dispatch_enabled = dispatch_enabled
+        self.stand_requests: list[dict] = []
 
     def run(self, conn: Connection, tick: int, fencing_token: int, now_ms: int | None = None) -> list[dict]:
+        self.stand_requests = []
+        start_qualifications(conn, self.wf, tick)
         base = policy.build_world(conn, now_ms)
+        base["tick"] = tick
+        base["dispatch_enabled"] = self.dispatch_enabled
         programs = _programs(conn)
         report = []
         missions = conn.execute(text(
@@ -87,7 +143,10 @@ class Executor:
             if reducer is None or m["state"] in TERMINAL.get(m["workflow"], set()):
                 continue
             params = params_of(m)
-            world = mission_world(conn, base, m, params, programs)
+            if m["workflow"] == "qualify_program":
+                world = qualify_world(conn, base, m, params)
+            else:
+                world = mission_world(conn, base, m, params, programs)
             keys = conn.execute(text("SELECT batch_id FROM batches WHERE batch_id LIKE :p"),
                                 {"p": f"m:{m['mission_id']}:%"}).scalars().all()
             batches = {k: batch_view(conn, k) for k in keys}
@@ -113,6 +172,10 @@ class Executor:
             elif isinstance(s, Block):
                 policy.record_block(conn, tick, s.decision, "mission_step", s.intent_ref)
                 log.info("mission_held mission=%s rule=%s", m["mission_id"], s.decision["rule_id"])
+            elif isinstance(s, StandRequest):
+                self.stand_requests.append({"mission_id": m["mission_id"], "kind": s.kind, "label": s.label,
+                                            "body": s.body, "program_hash": s.program_hash, "tick": tick,
+                                            "fencing_token": fencing})
             elif isinstance(s, Batch):
                 dispatcher.create_batch(conn, s.key, s.actions, step=s.step, attempt=s.attempt,
                                         fencing_token=fencing, mission_id=m["mission_id"])
