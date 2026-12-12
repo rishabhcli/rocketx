@@ -42,4 +42,26 @@ def test_shots_shapes():
     assert (p["lo"], p["hi"], p["due_tick"]) == (205.7, 342.9, 843)
     n = shots.nev_experiment("NX-2", -24_000, -4_000, -14_000, 812)
     assert n["subject_ref"] == "experiment:NX-2" and n["basis_ref"] == "metric:nev@812"
-    assert shots.register(n) is False          # ledger not built yet (S2)
+
+
+
+def test_register_writes_through_the_s2_ledger(tmp_path):
+    from sqlalchemy import text
+    from ground_segment.common import db
+    eng = db.make_engine(f"sqlite:///{tmp_path / 'l.db'}")
+    db.bootstrap(eng)
+    n = shots.nev_experiment("NX-2", -24_000, -4_000, -14_000, 812)
+    assert shots.register(n, eng) is True and shots.register(n, eng) is True      # idempotent
+    with eng.begin() as c:
+        rows = c.execute(text("SELECT prediction_id, kind, subject_ref, metric, unit, lo_value, hi_value, status "
+                              "FROM predictions")).all()
+    assert len(rows) == 1 and rows[0][1:] == ("nev_experiment", "experiment:NX-2", "delta_nev_usd", "usd",
+                                               -24_000.0, -4_000.0, "open")
+    assert rows[0][0].startswith("PR-")
+
+
+def test_register_keeps_pending_when_ledger_unavailable(monkeypatch):
+    def boom():
+        raise ImportError("no ledger")
+    monkeypatch.setattr(shots, "_ledger_cls", boom)
+    assert shots.register(shots.nev_experiment("NX-3", -1, 1, 0, 1)) is False

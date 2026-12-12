@@ -1,9 +1,8 @@
 """The pricer's three Called Shots kinds (research/13 §10.4, research/15 §3).
 
-The pricer builds the arguments; registration goes through the PredictionLedger
-(twin library, S2), which is insert-only. Until the ledger exists, register()
-returns False and the pricer keeps the shot pending; a shot registered after the
-event is graded void, so pending shots are dropped once their event has happened.
+The pricer builds the arguments; registration goes through S2's PredictionLedger
+(ground_segment/twin/ledger.py, insert-only, idempotent on kind+subject+metric) with the
+pricer's own engine. If registration fails, the shot stays pending and is retried.
 """
 from __future__ import annotations
 
@@ -39,12 +38,20 @@ def nev_experiment(experiment_id: str, lo: float, hi: float, point: float, nev_t
             "basis_ref": f"metric:nev@{nev_tick}", "due_tick": None}
 
 
-def register(shot: dict) -> bool:
-    """Register through the PredictionLedger if S2's twin library provides it."""
+def _ledger_cls():
+    from ground_segment.twin.ledger import PredictionLedger   # S2 (Blar); insert-only, idempotent
+    return PredictionLedger
+
+
+def register(shot: dict, engine=None) -> bool:
+    """Register through S2's PredictionLedger with the pricer's own engine. False (keep pending) if the
+    ledger can't be imported or the insert fails; registration never blocks the pricer."""
     try:
-        from ground_segment.twin.api import PredictionLedger   # S2 (Blar)
+        ledger = _ledger_cls()(engine=engine)
+        ledger.register(shot["kind"], shot["subject_ref"], shot["metric"], shot["unit"],
+                        shot["lo"], shot["hi"], shot["point"], shot["basis_ref"], shot["due_tick"])
+        return True
     except ImportError:
         return False
-    PredictionLedger().register(shot["kind"], shot["subject_ref"], shot["metric"], shot["unit"],
-                                shot["lo"], shot["hi"], shot["point"], shot["basis_ref"], shot["due_tick"])
-    return True
+    except Exception:   # noqa: BLE001 - keep the shot pending and retry next pass
+        return False

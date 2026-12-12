@@ -108,7 +108,7 @@ def test_called_shots_are_due_automatically(engine, monkeypatch):
     """asset_revenue at the first OPERATING, payback at capex start, nev_experiment while open."""
     from ground_segment.pricer import shots as shots_mod
     registered = []
-    monkeypatch.setattr(shots_mod, "register", lambda s: registered.append(s) or True)
+    monkeypatch.setattr(shots_mod, "register", lambda s, engine=None: registered.append(s) or True)
     with engine.begin() as c:
         _whoami(c, 100, 4_000_000, 4_000_000)
         _pulse(c, 100, 4_000_000)
@@ -132,7 +132,11 @@ def test_called_shots_are_due_automatically(engine, monkeypatch):
     assert len(registered) == 3
 
 
-def test_shots_wait_while_ledger_missing(engine):
+def test_shots_wait_while_ledger_missing(engine, monkeypatch):
+    from ground_segment.pricer import shots as shots_mod
+    def boom():
+        raise ImportError("no ledger")
+    monkeypatch.setattr(shots_mod, "_ledger_cls", boom)
     with engine.begin() as c:
         _whoami(c, 100, 4_000_000, 4_000_000)
         _pulse(c, 100, 4_000_000)
@@ -141,3 +145,17 @@ def test_shots_wait_while_ledger_missing(engine):
     process.start_experiment(engine, 2, "receipt:0:1", 200_000, 100)
     process.step(engine, st)
     assert [s["kind"] for s in st.pending_shots] == ["nev_experiment"]   # kept, not lost
+
+
+def test_shots_land_in_predictions_through_the_real_ledger(engine):
+    with engine.begin() as c:
+        _whoami(c, 100, 4_000_000, 4_000_000)
+        _pulse(c, 100, 4_000_000)
+    st = process.State()
+    process.step(engine, st)
+    process.start_experiment(engine, 2, "receipt:0:1", 200_000, 100)
+    out = process.step(engine, st)
+    assert out["shots_registered"] == 1 and st.pending_shots == []
+    with engine.begin() as c:
+        assert c.execute(text("SELECT kind, subject_ref FROM predictions")).all() == [("nev_experiment",
+                                                                                      "experiment:NX-2")]

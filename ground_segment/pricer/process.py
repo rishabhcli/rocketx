@@ -190,7 +190,7 @@ def step(engine: Engine, state: State) -> dict:
 
     still = []
     for s in state.pending_shots:
-        if shots.register(s):
+        if shots.register(s, engine):
             out["shots_registered"] += 1
             state.registered.add((s["kind"], s["subject_ref"]))
         else:

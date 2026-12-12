@@ -53,7 +53,7 @@ def main(argv=None) -> int:
         if shot is None:
             print("no nev_samples yet; start the pricer loop first", file=sys.stderr)
             return 1
-        print(json.dumps({"started": f"NX-{args.n}", "shot": shot, "registered": process.shots.register(shot)}))
+        print(json.dumps({"started": f"NX-{args.n}", "shot": shot, "registered": process.shots.register(shot, engine)}))
         return 0
     try:
         while True:
