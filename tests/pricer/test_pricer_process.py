@@ -87,3 +87,17 @@ def test_cli_once(engine, monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(db, "_engines", {"pricer": engine})
     assert main(["once"]) == 0
     assert json.loads(capsys.readouterr().out)["samples"] == 0
+
+
+def test_payback_uses_kit_cost_from_cached_catalog(engine):
+    from tests.pricer.test_pricer_kit import CATALOG
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO catalog_cache (section, content_sha256, payload_json, fetched_ms) "
+                       "VALUES ('modules', 'x', :p, 1)"), {"p": json.dumps(CATALOG["modules"])})
+        _whoami(c, 100, 4_000_000, 4_000_000)
+        _pulse(c, 100, 4_000_000)
+    process.step(engine, process.State())
+    with engine.begin() as c:
+        cap, src = c.execute(text("SELECT capex_usd, inputs_json FROM payback_rows "
+                                  "WHERE option_key = 'cluster_leo_duty0.43'")).one()
+    assert cap == pytest.approx(1_060_000 * 1.08) and json.loads(src)["capex_usd"]["source"] == "catalog"

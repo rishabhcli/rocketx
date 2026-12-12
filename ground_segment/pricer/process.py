@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from sqlalchemy.engine import Engine
 
-from . import nev, payback, shots, store
+from . import kit, nev, payback, shots, store
 from .prices import _curve
 
 PAYBACK_EVERY = 10
@@ -39,9 +39,13 @@ def payback_inputs(conn, tick: int) -> payback.Inputs:
             inp.q_world_compute = float(c["q_world"] or 0.0)
             inp.q_cap_compute = float(c["q_cap"])
             inp.macro_tick = mtick
-    kit = store.catalog_section(conn, "kit_cost")      # written once the kit blueprint is registered
-    if isinstance(kit, dict) and kit.get("cost_usd"):
-        inp.cluster_capex_usd = float(kit["cost_usd"])
+    # Kit cost from the catalog the world cache stored (section 'modules'), sized like the kit table.
+    mods = store.catalog_section(conn, "modules")
+    if mods:
+        specs = kit.parse_modules({"modules": mods})
+        k = kit.plan(specs, kit.size_counts(specs))
+        if k.insured_cost_usd:
+            inp.cluster_capex_usd = k.insured_cost_usd
     return inp
 
 
