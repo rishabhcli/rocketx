@@ -129,22 +129,26 @@ def _bands(policy: dict[str, float]) -> dict[tuple[str, str], Band]:
 
 
 def _desk_pnl(conn, last_prices: dict[tuple[str, str], float]) -> float:
-    """Cash from our fills (sells +, buys -, 0.5% fee each way) plus held net inventory marked to the
-    last traded price (or at cost when no price is known)."""
-    pnl, net = 0.0, {}
+    """Trading P&L on goods the DESK bought: realized on sells up to the desk-bought quantity (vs average
+    cost, fees included), plus the open desk-bought quantity marked to the last trade (or at cost).
+    Selling stock we already owned is inventory turning into cash, not trading profit: it counts 0, so it
+    can never hide a trading loss from the drawdown stop."""
+    pnl, long_ = 0.0, {}
     for node, com, side, px, q in conn.execute(text(
-            "SELECT node_id, commodity, our_side, price_usd, quantity_t FROM fills WHERE our_side IN ('buy','sell')")):
-        notional = px * q
+            "SELECT node_id, commodity, our_side, price_usd, quantity_t FROM fills "
+            "WHERE our_side IN ('buy','sell') ORDER BY tick, fill_id")):
+        qty, cost = long_.get((node, com), (0.0, 0.0))
         if side == "buy":
-            pnl -= notional * (1 + C.P2P_FEE)
-            n = net.setdefault((node, com), [0.0, 0.0]); n[0] += q; n[1] += notional
+            long_[(node, com)] = (qty + q, cost + px * q * (1 + C.P2P_FEE))
         else:
-            pnl += notional * (1 - C.P2P_FEE)
-            n = net.setdefault((node, com), [0.0, 0.0]); n[0] -= q; n[1] -= notional
-    for pair, (q, cost) in net.items():
-        if q > 0:
-            px = last_prices.get(pair, cost / q if q else 0.0)
-            pnl += q * px
+            take = min(q, qty)
+            if take > 0:
+                avg = cost / qty
+                pnl += take * (px * (1 - C.P2P_FEE) - avg)
+                long_[(node, com)] = (qty - take, cost - avg * take)
+    for pair, (qty, cost) in long_.items():
+        if qty > 1e-9:
+            pnl += qty * last_prices.get(pair, cost / qty) - cost
     return pnl
 
 

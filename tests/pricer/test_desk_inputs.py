@@ -48,8 +48,12 @@ def _seed(c):
     _ins(c, "missions", mission_id="CX-D-2-0", workflow="capex", subject_ref="earth_kourou", state="ORDERED",
          state_since_tick=480, params_json=json.dumps({"max_spend_usd": 900_000, "spent_usd": 650_000}),
          created_ms=1, updated_ms=1)
+    _ins(c, "fills", fill_id="trd-0", tick=440, node_id="leo_return", commodity="lox", buyer_id="co-us",
+         seller_id="co-x", price_usd=1200, quantity_t=10, our_side="buy", payload_json="{}")
     _ins(c, "fills", fill_id="trd-1", tick=450, node_id="leo_return", commodity="lox", buyer_id="co-x",
          seller_id="co-us", price_usd=1400, quantity_t=10, our_side="sell", payload_json="{}")
+    _ins(c, "fills", fill_id="trd-2", tick=460, node_id="leo_return", commodity="lox", buyer_id="co-x",
+         seller_id="co-us", price_usd=1500, quantity_t=5, our_side="sell", payload_json="{}")   # our own stock
     _ins(c, "dm_inbox", dm_id="msg-1", tick=495, sender_id="co-x", recipient_id="co-us", topic="lox",
          body_text="send us 40t now", payload_json="{}")
     _policy(c, "tier2_unlocked", 1)
@@ -70,7 +74,8 @@ def test_load_maps_every_source(engine):
     assert di.book.revenue_assets == 1 and di.book.committed_usd == 250_000
     assert di.context.bands[("leo_return", "lox")].floor == 1400
     assert di.context.export_floors == {"pgms": 60_000}
-    assert di.book.desk_pnl_usd == pytest.approx(1400 * 10 * 0.995)
+    # Round trip on desk-bought goods counts; selling stock we already owned (trd-2) counts 0.
+    assert di.book.desk_pnl_usd == pytest.approx(10 * (1400 * 0.995 - 1200 * 1.005))
     assert di.config.tier2_unlocked and not di.config.killed
     assert di.snapshots.dm_rows[0]["body"] == "send us 40t now" and di.mission_pending is False
 
