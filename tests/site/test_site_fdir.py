@@ -91,8 +91,9 @@ def test_g0_site_mode_passes():
 
 def test_submit_command_left_in_header():
     head = src()[:1500]
-    assert "python -m ground_segment.twin.qualify submit --mode site --name site-fdir-v1 " \
-           "--source flight_sw/site_fdir.py --envelope '<kit blueprint and node>'" in head
+    # The live submit uses the committed envelope file; the program name/version may move (v1 -> v3 live).
+    assert re.search(r"python -m ground_segment\.twin\.qualify submit --mode site --phase site --name site-fdir-v\d+ "
+                     r"--source flight_sw/site_fdir\.py --envelope \"\$\(cat flight_sw/site_fdir\.envelope\.json\)\"", head)
 
 
 # ---- SITE_PARAMS -------------------------------------------------------------------------------------------
