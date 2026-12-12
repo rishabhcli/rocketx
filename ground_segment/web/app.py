@@ -119,8 +119,14 @@ def _fleet(c) -> list[dict]:
           ON latest.assembly_id = t.assembly_id AND latest.tick = t.tick
         ORDER BY t.assembly_id
     """)
-    subject = {r.subject_ref: r.state for r in _rows(c, """
-        SELECT subject_ref, state FROM missions WHERE canary = 0 ORDER BY updated_ms ASC""")}
+    # A mission names its asset either as subject_ref (asset_care) or, for S1's launch_mission
+    # (subject_ref = mission_id), as params_json.vehicle_assembly_id. Newest update wins.
+    subject = {}
+    for r in _rows(c, "SELECT subject_ref, state, params_json FROM missions WHERE canary = 0 ORDER BY updated_ms ASC"):
+        subject[r.subject_ref] = r.state
+        vehicle = _json(r.params_json, {}).get("vehicle_assembly_id") if r.params_json else None
+        if isinstance(vehicle, str):
+            subject[vehicle] = r.state
     return [{"assembly_id": r.assembly_id, "label": r.label, "node_id": r.node_id, "link_tier": r.link_tier,
              "health": r.health, "bus_temp_k": r.bus_temp_k, "workflow_state": subject.get(r.assembly_id)}
             for r in rows]

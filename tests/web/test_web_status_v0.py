@@ -157,3 +157,17 @@ def test_packet_age_uses_newest_received_ms_in_current_epoch(client, engine):
         c.execute(text("INSERT INTO stream_packets (stream_epoch, seq, tick, kind, payload_json, received_ms, source) "
                        "VALUES (5, 999, 470, 'telemetry_pulse', '{}', :r, 'ws')"), {"r": NOW - 100})   # older epoch
     assert client.get("/status").json()["last_packet_age_s"] == pytest.approx(1.5)
+
+
+def test_fleet_workflow_state_finds_the_launch_mission_by_vehicle(client, engine):
+    """S1's launch missions keep subject_ref = mission_id and the vehicle in params_json.vehicle_assembly_id."""
+    with engine.begin() as c:
+        for a in ("asm_starter_lifter_1", "asm_idle_2"):
+            c.execute(text("INSERT INTO assembly_telemetry (assembly_id, tick, stream_epoch, link_tier, shape, node_id, "
+                           "payload_json) "
+                           "VALUES (:a, 10, 7, 'high_gain_pass', 'full', 'earth_esrange', '{}')"), {"a": a})
+        c.execute(text("INSERT INTO missions (mission_id, workflow, subject_ref, state, state_since_tick, params_json, "
+                       "created_ms, updated_ms) VALUES ('LM-H-1-0', 'launch_mission', 'LM-H-1-0', 'AWAITING_WEATHER', "
+                       "9, :p, :now, :now)"), {"p": '{"vehicle_assembly_id": "asm_starter_lifter_1"}', "now": NOW})
+    fleet = {f["assembly_id"]: f["workflow_state"] for f in client.get("/status").json()["fleet"]}
+    assert fleet == {"asm_starter_lifter_1": "AWAITING_WEATHER", "asm_idle_2": None}
