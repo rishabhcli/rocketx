@@ -139,7 +139,7 @@ def release_site(engine, h=SITE_HASH):
         c.execute(text("INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json, "
                        "status, created_ms) VALUES (:h, 'site', 'site', 'fdir-v1', :src, :p, :e, 'released', 2)"),
                   {"h": h, "src": "def step_site(telem, mem):\n    return {}\n", "p": json.dumps({"duty_max": 0.8}),
-                   "e": json.dumps({"blueprint_id": "bp-kit-1", "scenarios_passed": []})})
+                   "e": json.dumps({"blueprint_id": "bp-kit-1", "scenarios_passed": [], "duty_cycle_start": 0.6})})
     return h
 
 

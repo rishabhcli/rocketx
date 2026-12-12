@@ -337,11 +337,13 @@ def deploy_stages(label: str, program_id: str, duty_cycle: float) -> list[tuple[
 
 
 def _start_duty(site: dict | None) -> float:
-    # [CONFIRM] "the site program's start value": the official FDIR governor starts at min(1.0, duty_max)
-    # (flight_sw/site_fdir.py SITE_PARAMS); 1.0 when the program row carries no duty_max.
-    p = (site or {}).get("params") or {}
+    """set_policy's duty_cycle on arrival: "the site program's start value" (research/13 section 7.2), which S5 puts in
+    the site envelope as duty_cycle_start (flight_sw/site_fdir.envelope.json); else the official FDIR governor's own
+    start, min(1.0, duty_max) (flight_sw/site_fdir.py SITE_PARAMS); else 1.0."""
+    env, p = (site or {}).get("envelope") or {}, (site or {}).get("params") or {}
+    v = env.get("duty_cycle_start", p.get("duty_max", 1.0))
     try:
-        return max(0.0, min(1.0, float(p.get("duty_max", 1.0))))
+        return max(0.0, min(1.0, float(v)))
     except (TypeError, ValueError):
         return 1.0
 

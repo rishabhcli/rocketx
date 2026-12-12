@@ -110,7 +110,7 @@ def test_cp5_walk_kit_to_operating(engine, monkeypatch):
     assert sim.sent[-1]["actions"] == [
         {"kind": "deploy_kit", "kit_id": KIT, "label": KIT},
         {"kind": "bind_site_autonomy", "assembly_id": KIT, "program_id": "edge-f1"},
-        {"kind": "set_policy", "assembly_id": KIT, "duty_cycle": 0.8, "enabled": True}]
+        {"kind": "set_policy", "assembly_id": KIT, "duty_cycle": 0.6, "enabled": True}]   # envelope duty_cycle_start
     sim.next_tick()
     for s in (f"Deployed {KIT}", f"Bound edge-f1 to {KIT}", f"Policy set on {KIT}"):
         sim.receipt(True, s)
@@ -350,3 +350,11 @@ def test_drop_kit_before_upload_launches_without_kits(engine, monkeypatch):
     assert twin.runs[0]["payload_mass_t"] == 0.0
     assert SITE_HASH not in [r[0] for r in q(engine, "SELECT program_hash FROM program_uploads")]
     assert PAD == params(engine, mid)["spaceport_id"]
+
+
+def test_kit_start_duty_comes_from_the_site_envelope_then_duty_max():
+    from ground_segment.daemon.launch_flight import _start_duty
+    assert _start_duty({"envelope": {"duty_cycle_start": 0.6}, "params": {"duty_max": 0.8}}) == 0.6
+    assert _start_duty({"envelope": {}, "params": {"duty_max": 0.8}}) == 0.8
+    assert _start_duty({"envelope": {}, "params": {"duty_max": 1.4}}) == 1.0
+    assert _start_duty(None) == 1.0
