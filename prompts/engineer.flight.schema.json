@@ -1,0 +1,217 @@
+{
+  "title": "ParamPatch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "base_program_hash",
+    "params",
+    "hypothesis",
+    "expected_effect",
+    "red_run_id",
+    "green_run_id",
+    "green_claims",
+    "lessons",
+    "justification",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "hitl_trace_full",
+          "twin_vs_hitl_diff",
+          "previous_patches_all",
+          "seed_failures_all",
+          "live_wind_shear"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "base_program_hash": {
+      "type": "string"
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kick_alt",
+        "kick_pitch",
+        "turn_end_alt",
+        "turn_exp",
+        "pitch_floor_s1",
+        "q_bucket_frac",
+        "q_bucket_throttle",
+        "s1_reserve_t",
+        "fairing_alt",
+        "fairing_q_max",
+        "s2_vr_gain",
+        "s2_pitch_min",
+        "s2_pitch_max",
+        "s2_target_alt",
+        "seco_peri_m",
+        "seco_ecc_max"
+      ],
+      "properties": {
+        "kick_alt": {
+          "type": "number"
+        },
+        "kick_pitch": {
+          "type": "number"
+        },
+        "turn_end_alt": {
+          "type": "number"
+        },
+        "turn_exp": {
+          "type": "number"
+        },
+        "pitch_floor_s1": {
+          "type": "number"
+        },
+        "q_bucket_frac": {
+          "type": "number"
+        },
+        "q_bucket_throttle": {
+          "type": "number"
+        },
+        "s1_reserve_t": {
+          "type": "number"
+        },
+        "fairing_alt": {
+          "type": "number"
+        },
+        "fairing_q_max": {
+          "type": "number"
+        },
+        "s2_vr_gain": {
+          "type": "number"
+        },
+        "s2_pitch_min": {
+          "type": "number"
+        },
+        "s2_pitch_max": {
+          "type": "number"
+        },
+        "s2_target_alt": {
+          "type": "number"
+        },
+        "seco_peri_m": {
+          "type": "number"
+        },
+        "seco_ecc_max": {
+          "type": "number"
+        }
+      }
+    },
+    "hypothesis": {
+      "type": "string"
+    },
+    "expected_effect": {
+      "type": "string"
+    },
+    "red_run_id": {
+      "type": "string",
+      "pattern": "^TR-[0-9]+$"
+    },
+    "green_run_id": {
+      "type": "string",
+      "pattern": "^TR-[0-9]+$"
+    },
+    "green_claims": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "seeds_run",
+        "seeds_passed",
+        "peak_q_pa",
+        "periapsis_m",
+        "apoapsis_m"
+      ],
+      "properties": {
+        "seeds_run": {
+          "type": "integer"
+        },
+        "seeds_passed": {
+          "type": "integer"
+        },
+        "peak_q_pa": {
+          "type": "number"
+        },
+        "periapsis_m": {
+          "type": "number"
+        },
+        "apoapsis_m": {
+          "type": "number"
+        }
+      }
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lesson_text",
+          "evidence_refs",
+          "applies_to"
+        ],
+        "properties": {
+          "lesson_text": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(qual|flight|receipt):[A-Za-z0-9_.:@-]+$"
+            }
+          },
+          "applies_to": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "strategist",
+                "engineer.flight",
+                "engineer.site",
+                "reviewer"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "justification": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}

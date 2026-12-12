@@ -338,7 +338,7 @@ def test_g2_rfp_needs_free_vehicle_and_caps_commitments():
     snap = desk.Snapshots(rfps={"rfps": [
         {"rfp_id": f"r{i}", "ceiling": 100_000, "bid_deadline_tick": 300, "bid_count": 1} for i in range(4)]})
     ctx = Context(tick=200, rfp_costs={f"r{i}": (10_000, 0.95) for i in range(4)}, vehicle_free=True)
-    res = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5e6))
+    res = desk.tick(snap, ctx, unlocked(max_batches_per_tick=64), risk.Book(liquid_cash=5e6))
     assert len(res.batches) == 2 and any("2 RFPs" in r for _, r in res.blocked)
 
 
@@ -365,7 +365,11 @@ def test_g4_action_budget_and_yield_to_missions():
     ctx = Context(tick=200, bands=bands, custody=custody, link_ok=link)
     res = desk.tick(desk.Snapshots(orderbooks=orders), ctx, unlocked(),
                     risk.Book(liquid_cash=5e6, custody=dict(custody)))
-    assert len(res.batches) == 8 and any("budget" in r for _, r in res.blocked)
+    assert len(res.batches) == 2 and any("batch budget" in r for _, r in res.blocked)   # 2 POSTs/tick
+    wide = risk.DeskConfig(tier2_unlocked=True, max_batches_per_tick=64)
+    res_w = desk.tick(desk.Snapshots(orderbooks=orders), Context(tick=200, bands=bands, custody=custody, link_ok=link),
+                      wide, risk.Book(liquid_cash=5e6, custody=dict(custody)))
+    assert len(res_w.batches) == 8 and any("action budget" in r for _, r in res_w.blocked)
     ctx2 = Context(tick=200, bands=bands, custody=custody, link_ok=link)
     res2 = desk.tick(desk.Snapshots(orderbooks=orders), ctx2, unlocked(),
                      risk.Book(liquid_cash=5e6, custody=dict(custody)), mission_pending=True)

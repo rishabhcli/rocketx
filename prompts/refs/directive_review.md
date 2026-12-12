@@ -1,0 +1,2 @@
+# Directive limits
+A directive may only start missions, request capital purchases, weight lanes and move the parameters in the table above, inside their bounds. It starts at most 3 missions, each on a released or qualifying program whose envelope covers its destination and payload, with `max_spend_usd` above 0 and at most `per_mission_cap_usd`. A capex request needs a payback row of at most 600 ticks.

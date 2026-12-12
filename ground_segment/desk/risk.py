@@ -38,6 +38,7 @@ class DeskConfig:
     max_open_rfps: int = 2
     rfp_commit_frac: float = 0.25               # bonds + delivery cost vs free cash
     max_actions_per_tick: int = 8               # of the company's 64
+    max_batches_per_tick: int = 2               # HTTP POSTs per tick: the rate limit is shared with missions
     autonomy_level: int = 0                     # desk/autonomy.py; 0 = today (proposal: docs/proposals/R3-autonomy.md)
 
 

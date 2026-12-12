@@ -1,0 +1,125 @@
+{
+  "title": "Review",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "subject_kind",
+    "subject_id",
+    "rules_verdict",
+    "evidence_verdict",
+    "findings",
+    "cannot_verify",
+    "reproduced",
+    "reproduction_run_id",
+    "justification"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "base_program_params",
+          "failing_trace_summary",
+          "policy_params",
+          "gate_metrics_full"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "subject_kind": {
+      "type": "string",
+      "enum": [
+        "patch",
+        "program",
+        "site_patch",
+        "calibration",
+        "directive",
+        "bid",
+        "candidate"
+      ]
+    },
+    "subject_id": {
+      "type": "string"
+    },
+    "rules_verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "evidence_verdict": {
+      "type": "string",
+      "enum": [
+        "pass",
+        "fail"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "severity",
+          "claim",
+          "ref"
+        ],
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "critical",
+              "important",
+              "minor"
+            ]
+          },
+          "claim": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "cannot_verify": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reproduced": {
+      "type": "boolean"
+    },
+    "reproduction_run_id": {
+      "type": "string",
+      "pattern": "^(TR-[0-9]+)?$"
+    },
+    "justification": {
+      "type": "string"
+    }
+  }
+}

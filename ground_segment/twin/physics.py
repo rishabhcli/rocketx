@@ -32,7 +32,7 @@ class Calibration:
     jet_width_m: float = 4_200.0
     jet_amp_ms: float = 26.0
     # Starter Lifter Mk-I (quickstart stage panel; research/05 §1)
-    max_q_limit_pa: float = 54_000.0       # quickstart; FairingSpec default is 52 kPa
+    max_q_limit_pa: float = 52_000.0       # PHYSICS_SPEC v18.4 §4.3 default; the step program reads telem's value
     max_q_jettisoned_pa: float = 14_000.0
     fairing_d_m: float = 4.8
     fairing_l_m: float = 12.5
