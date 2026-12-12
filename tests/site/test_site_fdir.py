@@ -234,3 +234,15 @@ def test_mem_is_json_round_trippable_and_small():
     assert mem2 == mem
     assert mem_bytes(mem) < 16_384
     assert fn(t, mem2)["duty_cycle"] == pytest.approx(0.90)  # state survives a serialise/restore cycle
+
+
+def test_site_envelope_file_has_the_pipeline_keys_and_the_registered_kit():
+    """flight_sw/site_fdir.envelope.json is what S1 passes to `qualify submit --envelope` (Catherine CP4 handoff)."""
+    import json
+    from pathlib import Path
+
+    from ground_segment.twin.qualify import ENVELOPE_KEYS
+    env = json.loads((Path(__file__).resolve().parents[2] / "flight_sw" / "site_fdir.envelope.json").read_text())
+    assert set(ENVELOPE_KEYS) <= set(env)
+    assert env["blueprint_id"] == "bp-38059" and env["destination_node"] == "sso_polar"
+    assert "has_tanks" not in env          # no cryo tanks on the compute kit: exactly 4 autonomy runs
