@@ -101,3 +101,42 @@ def test_payback_uses_kit_cost_from_cached_catalog(engine):
         cap, src = c.execute(text("SELECT capex_usd, inputs_json FROM payback_rows "
                                   "WHERE option_key = 'cluster_leo_duty0.43'")).one()
     assert cap == pytest.approx(1_060_000 * 1.08) and json.loads(src)["capex_usd"]["source"] == "catalog"
+
+
+def test_called_shots_are_due_automatically(engine, monkeypatch):
+    """asset_revenue at the first OPERATING, payback at capex start, nev_experiment while open."""
+    from ground_segment.pricer import shots as shots_mod
+    registered = []
+    monkeypatch.setattr(shots_mod, "register", lambda s: registered.append(s) or True)
+    with engine.begin() as c:
+        _whoami(c, 100, 4_000_000, 4_000_000)
+        _pulse(c, 100, 4_000_000)
+        _macro(c, 99)
+    st = process.State()
+    process.step(engine, st)                       # payback rows exist now
+    process.start_experiment(engine, 2, "receipt:0:1", 200_000, 100)
+    with engine.begin() as c:
+        for mid, wf, subj, state in (("AC-asm-1", "asset_care", "asm-1", "OPERATING"),
+                                     ("CX-D-2-0", "capex", "earth_kourou", "ORDERED")):
+            c.execute(text("INSERT INTO missions (mission_id, workflow, subject_ref, state, state_since_tick, "
+                           "params_json, created_ms, updated_ms) VALUES (:m, :w, :s, :st, 101, '{}', 1, 1)"),
+                      {"m": mid, "w": wf, "s": subj, "st": state})
+        _pulse(c, 101, 4_000_000)
+    out = process.step(engine, st)
+    kinds = sorted(s["kind"] for s in registered)
+    assert kinds == ["asset_revenue", "nev_experiment", "payback"] and out["shots_registered"] == 3
+    pb = next(s for s in registered if s["kind"] == "payback")
+    assert pb["subject_ref"] == "mission:CX-D-2-0" and pb["due_tick"] == 101 + round(pb["hi"])
+    process.step(engine, st)                       # no duplicates on the next pass
+    assert len(registered) == 3
+
+
+def test_shots_wait_while_ledger_missing(engine):
+    with engine.begin() as c:
+        _whoami(c, 100, 4_000_000, 4_000_000)
+        _pulse(c, 100, 4_000_000)
+    st = process.State()
+    process.step(engine, st)
+    process.start_experiment(engine, 2, "receipt:0:1", 200_000, 100)
+    process.step(engine, st)
+    assert [s["kind"] for s in st.pending_shots] == ["nev_experiment"]   # kept, not lost
