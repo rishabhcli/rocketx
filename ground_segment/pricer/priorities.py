@@ -41,6 +41,25 @@ def pad_case(conn, tick, *, exclude=None):
             "incremental_usd_per_tick": gain, "payback_ticks": recovery, "option_key": key, "hold_reasons": reasons}
 
 
+def launch_safety(conn: Connection, kit_mass_t: float = 10.1) -> dict | None:
+    """Rank-1 verdict from pricer.orbits on the world cache's live catalog (nodes refresh every 8 ticks).
+    Two kits died at sso_polar (100% risk, Kessler cascade); LEO followed within ~200 ticks."""
+    from . import orbits
+    nodes, ports = store.catalog_section(conn, "nodes"), store.catalog_section(conn, "earth_spaceports")
+    if not nodes or not ports:
+        return None
+    ranked = orbits.rank({"nodes": nodes, "earth_spaceports": ports}, kit_mass_t)
+    best = next((c for c in ranked if c.ok), None)
+    if best:
+        return {"action": f"Safe kit target: {best.node} from {best.spaceport} ({best.route}, risk {best.risk_pct:.1f}%)",
+                "why": best.reason, "refs": [], "priority": "high"}
+    near = sorted((c for c in ranked if c.status in ("marginal", "out_of_reach") and c.risk_pct is not None
+                   and c.risk_pct < orbits.RISK_LIMIT_PCT), key=lambda c: c.dv_need_kms - c.dv_have_kms)
+    hint = f". Closest safe orbit: {near[0].node} from {near[0].spaceport}, {near[0].reason}" if near else ""
+    return {"action": "HOLD kit launches: no reachable orbit is below the 30% collision-risk limit",
+            "why": "Every orbit a kit can reach is too risky or out of reach" + hint, "refs": [], "priority": "high"}
+
+
 def recommend(conn: Connection, compute=None) -> list[dict]:
     option = (compute or compute_options(conn))[0]
     dest = option["destination_node"]
@@ -68,7 +87,8 @@ def recommend(conn: Connection, compute=None) -> list[dict]:
             "why": ". ".join(reasons) if reasons else
                    f"{pad['payback_ticks']:.0f} ticks to recover. Compare verified paid peering coverage first.",
             "priority": "info" if reasons else "high", "refs": [] if reasons else [f"metric:payback:{pad['option_key']}"]}
-    out = [kit, dish, {"action": "Fund kits with available cash only",
+    safety = launch_safety(conn)
+    out = ([safety] if safety else []) + [kit, dish, {"action": "Fund kits with available cash only",
                        "why": "Credit is disabled. Keep the reserve and all active commitments intact.",
                        "refs": [], "priority": "rule"}]
     for i, entry in enumerate(out, 1):

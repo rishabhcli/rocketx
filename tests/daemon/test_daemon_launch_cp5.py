@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from sqlalchemy import text
 
-from daemon_cp5_fixtures import (KIT, PAD, SITE_HASH, VEHICLE, FakeTwin, Sim, batch_keys, install_twin, make_engine,
+from daemon_cp5_fixtures import (KIT, PAD, SITE_HASH, VEHICLE, FakeTwin, Sim, batch_keys, install_twin, live_catalog, make_engine,
                                  params, polls, q, release_flight, release_site, state, tick, walk_to_awaiting_weather,
                                  walk_to_fueled)
 from ground_segment.daemon import go_poll
@@ -91,6 +91,7 @@ def test_cp5_walk_no_payload_to_complete(engine, monkeypatch):
 def test_cp5_walk_kit_to_operating(engine, monkeypatch):
     twin = install_twin(monkeypatch, FakeTwin())
     sim = Sim(engine)
+    live_catalog(engine, risk=12.0, tick=10**6)      # a survivable orbit, never stale in this walk
     release_flight(engine)
     release_site(engine)
     mid = walk_to_awaiting_weather(engine, sim, kit=True)
@@ -365,3 +366,20 @@ def test_kit_start_duty_comes_from_the_site_envelope_then_duty_max():
     assert _start_duty({"envelope": {}, "params": {"duty_max": 0.8}}) == 0.8
     assert _start_duty({"envelope": {}, "params": {"duty_max": 1.4}}) == 1.0
     assert _start_duty(None) == 1.0
+
+
+
+def test_kit_launch_refused_into_a_lethal_orbit(engine, monkeypatch):
+    """The second kit died at sso_polar's 100% risk; the GO poll's orbit station now votes no_go."""
+    install_twin(monkeypatch, FakeTwin())
+    sim = Sim(engine)
+    live_catalog(engine, risk=100.0, tick=10**6)
+    release_flight(engine)
+    release_site(engine)
+    walk_to_awaiting_weather(engine, sim, kit=True)
+    for _ in range(4):
+        sim.next_tick()
+        tick(engine, sim)
+    assert not any(a["kind"] == "launch_transit" for b in sim.sent for a in b["actions"])
+    assert any(json.loads(v)[7]["station"] == "orbit" and json.loads(v)[7]["vote"] == "no_go"
+               for (v,) in q(engine, "SELECT votes_json FROM go_polls"))

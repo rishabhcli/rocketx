@@ -115,6 +115,15 @@ def qual(c, h, gate, passed=True, scenario=None, run_ref=None, mode="flight"):
     return qid
 
 
+def live_catalog(engine, risk=12.0, tick=0):
+    """The world cache's catalog refresh: destination risk the GO poll's orbit station reads."""
+    with engine.begin() as c:
+        for sec, val in (("nodes", {"sso_polar": {"collision_risk_pct": risk, "orbital_debris_t": 3.0}}), ("tick", tick)):
+            c.execute(text("INSERT INTO catalog_cache (section, content_sha256, payload_json, fetched_ms) VALUES "
+                           "(:s, 'x', :p, 1) ON CONFLICT (section) DO UPDATE SET payload_json = excluded.payload_json"),
+                      {"s": sec, "p": json.dumps(val)})
+
+
 def release_flight(engine, h=FLIGHT_HASH, *, gates=("G0", "G1", "G2", "G2R"), stands=4, lock=True):
     """A released flight program with passing gates, G3 stand runs, and (by default) a locked CAL-1."""
     with engine.begin() as c:

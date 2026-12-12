@@ -50,7 +50,7 @@ def test_all_go_nine_stations_in_order_with_refs():
     assert [v["station"] for v in votes] == list(go_poll.STATIONS)
     assert decision == "go" and {v["vote"] for v in votes} == {"go"}
     assert [v["ref"] for v in votes] == ["qual:Q-1", "qual:Q-2", "twin:TR-9", "qual:Q-4", "qual:Q-8", "CAL-1",
-                                         "packet:7:9", None, None]
+                                         "packet:7:9", None, None, None]   # orbit: no kit aboard -> go, no ref
     assert by["sweep"]["detail"]["g2_ref"] == "qual:Q-3"
 
 
@@ -385,3 +385,25 @@ def test_launch_receipt_not_ok_repolls_under_a_new_key(engine, monkeypatch):
     assert twin.registrations == [("TR-41", f"batch:m:{mid}:launch:1"), ("TR-41", f"batch:m:{mid}:launch:2")]
     assert len(twin.runs) == 1
     assert params(engine, mid)["launch_failures"] == 1
+
+
+
+# ---- orbit station: live collision risk (two kits died at sso_polar's 100%) -------------------
+
+def _kit_facts(risk, catalog_tick=60, pulse_tick=60):
+    f = _facts()
+    f.update(has_kit=True, pulse_tick=pulse_tick,
+             orbit={"dest": "sso_polar", "risk_pct": risk, "debris_t": 1399.9, "catalog_tick": catalog_tick})
+    return f
+
+
+def test_orbit_station_blocks_kit_into_lethal_orbit():
+    by, decision, _ = _poll(_kit_facts(100.0))
+    assert by["orbit"]["vote"] == "no_go" and decision == "no_go" and "100.0%" in by["orbit"]["detail"]["reason"]
+
+
+def test_orbit_station_go_when_low_risk_and_hold_when_stale_or_missing():
+    by, _, _ = _poll(_kit_facts(12.5))
+    assert by["orbit"]["vote"] == "go" and by["orbit"]["ref"] == "metric:catalog@60"
+    assert _poll(_kit_facts(12.5, catalog_tick=10, pulse_tick=60))[0]["orbit"]["vote"] == "hold"
+    assert _poll(_kit_facts(None))[0]["orbit"]["vote"] == "hold"

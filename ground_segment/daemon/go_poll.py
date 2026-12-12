@@ -26,7 +26,11 @@ from ground_segment.daemon.workflow import GoPollRow
 
 log = logging.getLogger("daemon.go_poll")
 
-STATIONS = ("lint", "twin", "sweep", "reviewer", "stand", "calibration", "weather", "policy", "budget")
+STATIONS = ("lint", "twin", "sweep", "reviewer", "stand", "calibration", "weather", "orbit", "policy", "budget")
+# orbit: the destination's LIVE collision risk from the world cache's catalog refresh (every 8 ticks).
+# Two kits died at sso_polar (100% risk, Kessler cascade 87 t -> 1,400 t debris); LEO followed within ~200 ticks.
+ORBIT_RISK_LIMIT_PCT = 30.0     # the kessler_debris stand at 38% kept health 1.0 for 72 ticks; keep a margin
+ORBIT_DATA_MAX_AGE_TICKS = 20
 CLEARANCES = ("clear", "caution", "scrub")
 SWEEP_SEEDS = list(range(1, 51))      # the live-shear sweep: seeds 1-50 (research/13 sections 7.2, 10.2 G2)
 # The sweep starts as soon as the mission enters AWAITING_WEATHER (research/10 section 2.1 step 12 allows it; a
@@ -113,7 +117,22 @@ def load_facts(conn: Connection, mission: dict, params: dict, flight: dict | Non
         "spaceport_id": params.get("spaceport_id"),
         "spaceport": _catalog_spaceport(conn, params.get("spaceport_id")),
         "last_poll": dict(last) if last else None,
+        "orbit": _orbit_facts(conn, params.get("destination_node")),
+        "has_kit": params.get("payload_kind") in ("compute_kit", "power_kit") and not params.get("kit_dropped"),
+        "pulse_tick": None if pulse is None else int(pulse["tick"]),
     }
+
+
+def _orbit_facts(conn: Connection, dest: str | None) -> dict:
+    """The destination node's live collision risk and debris, with the catalog tick they were read at."""
+    rows = {r[0]: r[1] for r in conn.execute(text(
+        "SELECT section, payload_json FROM catalog_cache WHERE section IN ('nodes', 'tick')"))}
+    nodes = _loads(rows.get("nodes"), {})
+    node = (nodes.get(dest) if isinstance(nodes, dict) else
+            next((n for n in nodes if isinstance(n, dict) and n.get("id") == dest), None)) if dest else None
+    tick = _loads(rows.get("tick"), None)
+    return {"dest": dest, "risk_pct": _num((node or {}).get("collision_risk_pct")),
+            "debris_t": _num((node or {}).get("orbital_debris_t")), "catalog_tick": tick if type(tick) is int else None}
 
 
 # ---- stations (pure) -------------------------------------------------------------------------
@@ -224,6 +243,23 @@ def _weather(facts: dict) -> dict:
     return _vote("weather", "hold", ref, reason=reason, clearance=clearance, wind_shear_ms=w.get("wind_shear_ms"))
 
 
+def _orbit(facts: dict) -> dict:
+    """Kit launches only: NO_GO into a live >= 30% collision orbit; HOLD when the risk is unknown or stale."""
+    o = facts.get("orbit") or {}
+    if not facts.get("has_kit"):
+        return _vote("orbit", "go", None, reason="no kit aboard")
+    ref = f"metric:catalog@{o.get('catalog_tick')}" if o.get("catalog_tick") is not None else None
+    if o.get("risk_pct") is None or o.get("catalog_tick") is None:
+        return _vote("orbit", "hold", ref, reason=f"no live collision risk for {o.get('dest')}")
+    pulse = facts.get("pulse_tick")
+    if pulse is not None and pulse - o["catalog_tick"] > ORBIT_DATA_MAX_AGE_TICKS:
+        return _vote("orbit", "hold", ref, reason=f"collision risk is {pulse - o['catalog_tick']} ticks old")
+    if o["risk_pct"] >= ORBIT_RISK_LIMIT_PCT:
+        return _vote("orbit", "no_go", ref, reason=f"{o['dest']} collision risk {o['risk_pct']:.1f}% >= "
+                                                   f"{ORBIT_RISK_LIMIT_PCT:.0f}% (debris {o.get('debris_t') or 0:.1f} t)")
+    return _vote("orbit", "go", ref, risk_pct=o["risk_pct"])
+
+
 def _policy(world: dict, intent: dict) -> dict:
     pw = dict(world)
     pw["home_clearance"] = "clear"           # R6 is the weather station's vote, not this one
@@ -253,7 +289,7 @@ def _budget(world: dict, intent: dict, params: dict) -> dict:
 
 
 def stations(facts: dict, world: dict, intent: dict, live: dict | None, params: dict) -> list[dict]:
-    """The nine votes, in the fixed order."""
+    """The ten votes, in the fixed order."""
     q = facts.get("quals") or {}
     return [
         _gate("lint", q.get("G0") or [], "G0"),
@@ -263,6 +299,7 @@ def stations(facts: dict, world: dict, intent: dict, live: dict | None, params: 
         _stand(q.get("G3") or []),
         _calibration(facts.get("calibration")),
         _weather(facts),
+        _orbit(facts),
         _policy(world, intent),
         _budget(world, intent, params),
     ]
