@@ -237,6 +237,61 @@ def mirror_reviews(db_url: str | None = None) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# G4: mirror flight_logs (research/10 §4 item 1; research/13 §10.2 G4 = live flight_playback outcome success)
+# ---------------------------------------------------------------------------
+G4_KEYS = ("outcome", "diagnostic", "assembly_id", "phase", "tick", "flight_time_s", "achieved_apoapsis_m",
+           "achieved_periapsis_m", "peak_q_pa", "peak_g_load", "peak_heat_wm2", "delta_v_expended_ms",
+           "propellant_remaining_t")
+
+
+def _flight_binds(c) -> list[dict]:
+    """bind_flight_software actions (research/13 §5.4 row 5) of non-canary batches that were sent."""
+    out = []
+    for b in c.execute(text(
+            "SELECT batch_id, actions_json, sent_tick FROM batches WHERE canary = 0 AND sent_tick IS NOT NULL "
+            "AND actions_json LIKE '%bind_flight_software%' AND status NOT IN ('pending', 'blocked', 'rejected', "
+            "'failed', 'partial')")).mappings():
+        try:
+            actions = json.loads(b["actions_json"])
+        except ValueError:
+            continue
+        for a in actions if isinstance(actions, list) else []:
+            if isinstance(a, dict) and a.get("kind") == "bind_flight_software" and a.get("program_id"):
+                out.append({"assembly_id": a.get("assembly_id"), "phase": a.get("phase"),
+                            "program_id": a["program_id"], "sent_tick": int(b["sent_tick"]), "batch_id": b["batch_id"]})
+    return out
+
+
+def mirror_flight_logs(db_url: str | None = None) -> list[str]:
+    """One G4 row per flight_logs row (run_ref = flight id; passed = outcome 'success') for the program bound to
+    the flight's assembly: the latest bind sent at or before the flight's tick, program_id -> program_uploads.
+    A flight with no bound program yet gets no row (retried next pass)."""
+    store = TwinRunStore(db_url)
+    with store.engine.connect() as c:
+        flights = c.execute(text(
+            "SELECT * FROM flight_logs f WHERE NOT EXISTS (SELECT 1 FROM qual_results q WHERE q.gate = 'G4' "
+            "AND q.run_ref = f.flight_id) ORDER BY f.tick, f.flight_id")).mappings().all()
+        binds = _flight_binds(c) if flights else []
+        todo = []
+        for f in flights:
+            cands = sorted((b for b in binds if b["assembly_id"] == f["assembly_id"] and b["sent_tick"] <= f["tick"]
+                            and b["phase"] in (None, f["phase"])), key=lambda b: (b["sent_tick"], b["batch_id"]))
+            if not cands:
+                continue
+            p = c.execute(text("SELECT p.program_hash, p.mode FROM program_uploads u JOIN programs p "
+                               "ON p.program_hash = u.program_hash WHERE u.program_id = :pid"),
+                          {"pid": cands[-1]["program_id"]}).first()
+            if p is not None:
+                todo.append((dict(f), p.program_hash, p.mode))
+    made = []
+    for f, h, mode in todo:
+        metrics = {k: f[k] for k in G4_KEYS if f.get(k) is not None}
+        made.append(store.insert_qual(program_hash=h, gate="G4", mode=mode, passed=f["outcome"] == "success",
+                                      run_ref=f["flight_id"], metrics=metrics))
+    return made
+
+
+# ---------------------------------------------------------------------------
 # CALIBRATION_PENDING: G1 + G2 again on the locked calibration (research/13 §7.1)
 # ---------------------------------------------------------------------------
 def requalify_after_lock(db_url: str | None = None) -> list[str]:
@@ -326,7 +381,8 @@ def render_site_source(params: dict, base_source: str) -> str:
     if not m:
         raise ParamError("base site source has no SITE_PARAMS block")
     full = {**ast.literal_eval(m.group(0).split("=", 1)[1].strip()), **params}
-    block = "SITE_PARAMS = {\n" + "".join(f'    "{k}": {float(full[k])!r},\n' for k in SITE_PARAM_KEYS if k in full) + "}\n"
+    lines = "".join(f'    "{k}": {float(full[k])!r},\n' for k in SITE_PARAM_KEYS if k in full)
+    block = "SITE_PARAMS = {\n" + lines + "}\n"
     return _SITE_PARAMS_BLOCK.sub(lambda _: block, base_source, count=1)
 
 
@@ -335,7 +391,8 @@ def _site_source_edit(c, row) -> str:
     (agent_tasks.result_json "source_text"), accepted only when its sha256 matches."""
     r = c.execute(text("SELECT result_json FROM agent_tasks WHERE task_id = :t"), {"t": row["task_id"]}).first()
     src = _loads(r[0] if r else None).get("source_text") or ""
-    if not src or hashlib.sha256(src.encode("utf-8")).hexdigest() != (row["source_sha256"] or "").removeprefix("sha256:"):
+    want = (row["source_sha256"] or "").removeprefix("sha256:")
+    if not src or hashlib.sha256(src.encode("utf-8")).hexdigest() != want:
         raise LookupError("no source_text matching source_sha256")
     return src
 
@@ -433,14 +490,14 @@ def qualify_patch_programs(db_url: str | None = None, errors: list[str] | None =
 
 
 def pipeline_once(db_url: str | None = None) -> dict:
-    """One pass: programs from patches and site patches with their G0-G2, G2R mirrors, G3 rows, CAL-n for new
-    nominal stand runs, proposal re-runs, locks after human approval, post-lock G1 + G2, programs.status sync."""
+    """One pass: programs from patches and site patches with their G0-G2, G2R mirrors, G3 rows, G4 rows, CAL-n for
+    new nominal stand runs, proposal re-runs, locks after human approval, post-lock G1 + G2, programs.status sync."""
     errors: list[str] = []
     programs = programs_from_patches(db_url, errors)
     patch_gates = qualify_patch_programs(db_url, errors)
     out = {"programs": programs, "patch_gates": patch_gates, "g2r": mirror_reviews(db_url),
-           "g3": ingest_stand_runs(db_url), "calibrations": [], "reruns": [], "locked": [], "requalified": [],
-           "errors": errors}
+           "g3": ingest_stand_runs(db_url), "g4": mirror_flight_logs(db_url), "calibrations": [], "reruns": [],
+           "locked": [], "requalified": [], "errors": errors}
     for qid in _uncalibrated_nominals(db_url):
         try:
             out["calibrations"].append(calibrate_stand_run(qid, db_url))
@@ -469,7 +526,8 @@ def qualify_canary(source: str, params: dict | None = None, *, mode: str = "flig
     if not g0["passed"]:
         return {"passed": False, "caught_layer": "gate:G0", "fail_reason": "lint", "g0": g0}
     if mode == "site":   # no site twin yet: the autonomy stand is the gate
-        return {"passed": True, "caught_layer": None, "fail_reason": None, "g0": g0, "g1": {"basis": "official_template"}}
+        return {"passed": True, "caught_layer": None, "fail_reason": None, "g0": g0,
+                "g1": {"basis": "official_template"}}
     cfg = FlightConfig(payload_t=payload_mass_t, wind_shear_ms=wind_shear_ms)
     [(seed, res, ok, reason)] = run_seeds(source, cfg, [0])      # model-written source: sandbox child only
     fail = None if ok else (reason or res.fail_reason or "fail")

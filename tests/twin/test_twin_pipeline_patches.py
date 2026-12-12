@@ -107,7 +107,8 @@ def test_a_proposed_patch_becomes_a_draft_program_with_g0_g1_g2(db_url):
     assert _gates(db_url, p["program_hash"]) == [("G0", 1), ("G1", 1), ("G2", 1)]
     assert _program_of(db_url, "P-2") is None and _program_of(db_url, "P-3") is None
     # G2 passed: the hitl Called Shots are registered before any stand call (research/13 §10.4)
-    shots = _rows(db_url, "SELECT kind, subject_ref FROM predictions WHERE subject_ref LIKE :s", s=f"program:{p['program_hash']}%")
+    shots = _rows(db_url, "SELECT kind, subject_ref FROM predictions WHERE subject_ref LIKE :s",
+                  s=f"program:{p['program_hash']}%")
     assert {s["kind"] for s in shots} == {"hitl_nominal", "hitl_seeded"}
 
     again = qualify.pipeline_once(db_url)                       # idempotent
@@ -154,7 +155,8 @@ def test_a_failing_patch_program_stays_draft_for_the_daemon_to_reject(db_url):
     p = _program_of(db_url, "P-1")
     assert _gates(db_url, p["program_hash"]) == [("G0", 1), ("G1", 0)]
     assert p["status"] == "draft"          # the QP mission rejects it; sync_program_status mirrors 'rejected'
-    assert _rows(db_url, "SELECT 1 FROM predictions WHERE subject_ref LIKE :s", s=f"program:{p['program_hash']}%") == []
+    assert _rows(db_url, "SELECT 1 FROM predictions WHERE subject_ref LIKE :s",
+                 s=f"program:{p['program_hash']}%") == []
 
 
 def test_a_bad_patch_is_reported_and_never_blocks_the_pass(db_url):
