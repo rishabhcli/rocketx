@@ -55,7 +55,8 @@ SPECS: dict[str, Spec] = {
         "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:flight_params", "refs:gate_thresholds",
         "refs:calibration_tolerances", "refs:calibration_constants", "refs:policy_bounds", "refs:directive_review",
         "FINISHING", "COMMUNICATING")),
-    "narrator": Spec("v1", "### 3.7 `narrator` v1", "Caption", ("CARD", "COMMUNICATING")),
+    # v2 (2026-12-12): live Haiku captions ran to three sentences; the format block restates the router's limit.
+    "narrator": Spec("v2", "### 3.7 `narrator` v1", "Caption", ("CARD", "refs:narrator_format", "COMMUNICATING")),
 }
 
 

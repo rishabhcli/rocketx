@@ -91,7 +91,7 @@ def test_front_matter_matches_the_card_settings():
     for prompt_id in V1:
         p = pa.load(prompt_id)
         c = cards.card(prompt_id)
-        assert (p.prompt_id, p.version, p.model, p.effort) == (prompt_id, "v1", c.model, c.effort)
+        assert (p.prompt_id, p.version, p.model, p.effort) == (prompt_id, pa.SPECS[prompt_id].version, c.model, c.effort)
 
 
 def test_v1_carries_forecast_guard_and_program_subject():
@@ -100,8 +100,8 @@ def test_v1_carries_forecast_guard_and_program_subject():
     assert "program" in pa.load("reviewer").schema["properties"]["subject_kind"]["enum"]
 
 
-def test_active_file_pins_the_five_v1_cards():
-    assert rel.read_pins(pa.PROMPTS_DIR) == [(i, "v1") for i in V1]
+def test_active_file_pins_the_current_version_of_each_card():
+    assert rel.read_pins(pa.PROMPTS_DIR) == [(i, pa.SPECS[i].version) for i in V1]
 
 
 # ---- the release command -------------------------------------------------------------------
@@ -114,22 +114,22 @@ def _rows(eng):
 def test_release_inserts_inactive_with_company_and_sha(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        inserted, _ = rel.release(c, "narrator", "v1", company="Apoapsis Inc.")
-        again, _ = rel.release(c, "narrator", "v1", company="Apoapsis Inc.")
-    row = _rows(eng)[("narrator", "v1")]
+        inserted, _ = rel.release(c, "reviewer", "v1", company="Apoapsis Inc.")
+        again, _ = rel.release(c, "reviewer", "v1", company="Apoapsis Inc.")
+    row = _rows(eng)[("reviewer", "v1")]
     assert inserted and not again
-    assert row.active == 0 and row.model == "claude-haiku-5-5" and row.effort == "low"
+    assert row.active == 0 and row.model == "claude-fable-5-2" and row.effort == "medium"
     assert "Apoapsis Inc." in row.system_text and "<COMPANY>" not in row.system_text
     assert row.sha256 == pa.sha256_of(row.system_text, json.loads(row.schema_json))
-    assert json.loads(row.schema_json) == pa.load("narrator").schema
+    assert json.loads(row.schema_json) == pa.load("reviewer").schema
 
 
 def test_release_refuses_a_changed_text_under_the_same_version(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        rel.release(c, "narrator", "v1", company="A")
+        rel.release(c, "reviewer", "v1", company="A")
         with pytest.raises(rel.ReleaseError):
-            rel.release(c, "narrator", "v1", company="B")
+            rel.release(c, "reviewer", "v1", company="B")
 
 
 def test_release_needs_a_company_and_the_matching_version(tmp_path, monkeypatch):
@@ -137,9 +137,9 @@ def test_release_needs_a_company_and_the_matching_version(tmp_path, monkeypatch)
     monkeypatch.delenv("COMPANY_NAME", raising=False)
     with eng.begin() as c:
         with pytest.raises(rel.ReleaseError):
-            rel.release(c, "narrator", "v1", company=None)
+            rel.release(c, "reviewer", "v1", company=None)
         with pytest.raises(rel.ReleaseError):
-            rel.release(c, "narrator", "v2", company="A")
+            rel.release(c, "reviewer", "v9", company="A")
 
 
 def test_activate_leaves_exactly_one_active_version(tmp_path):
@@ -147,27 +147,28 @@ def test_activate_leaves_exactly_one_active_version(tmp_path):
     src = tmp_path / "prompts"
     shutil.copytree(pa.PROMPTS_DIR, src)
     with eng.begin() as c:
-        rel.release(c, "narrator", "v1", company="A", prompts_dir=src)
-        md = (src / "narrator.md").read_text().replace("version: v1", "version: v2").replace("five seconds", "4 seconds")
-        (src / "narrator.md").write_text(md)
-        inserted, diff = rel.release(c, "narrator", "v2", company="A", prompts_dir=src)
-        assert inserted and "-" in diff and "4 seconds" in diff
-        rel.activate(c, "narrator", "v1")
-        rel.activate(c, "narrator", "v2")
+        rel.release(c, "reviewer", "v1", company="A", prompts_dir=src)
+        md = (src / "reviewer.md").read_text().replace("version: v1", "version: v2").replace("usual failure", "common failure")
+        (src / "reviewer.md").write_text(md)
+        inserted, diff = rel.release(c, "reviewer", "v2", company="A", prompts_dir=src)
+        assert inserted and "-" in diff and "common failure" in diff
+        rel.activate(c, "reviewer", "v1")
+        rel.activate(c, "reviewer", "v2")
         with pytest.raises(rel.ReleaseError):
-            rel.activate(c, "narrator", "v9")
+            rel.activate(c, "reviewer", "v9")
     rows = _rows(eng)
-    assert (rows[("narrator", "v1")].active, rows[("narrator", "v2")].active) == (0, 1)
+    assert (rows[("reviewer", "v1")].active, rows[("reviewer", "v2")].active) == (0, 1)
 
 
 def test_sync_from_repo_then_activate_pinned(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        assert sorted(rel.sync_from_repo(c, company="A")) == sorted((i, "v1") for i in V1)
+        pins = [(i, pa.SPECS[i].version) for i in V1]
+        assert sorted(rel.sync_from_repo(c, company="A")) == sorted(pins)
         assert rel.sync_from_repo(c, company="A") == []
-        assert rel.activate_pinned(c) == [(i, "v1") for i in V1]
+        assert rel.activate_pinned(c) == pins
     rows = _rows(eng)
-    assert all(rows[(i, "v1")].active == 1 for i in V1)
+    assert all(rows[pin].active == 1 for pin in pins)
 
 
 def test_cli_sync_and_activate(tmp_path, capsys):
@@ -175,4 +176,13 @@ def test_cli_sync_and_activate(tmp_path, capsys):
     url = f"sqlite:///{tmp_path / 't.db'}"
     assert rel.main(["--sync-from-repo", "--activate-pinned", "--company", "A", "--db-url", url]) == 0
     out = capsys.readouterr().out
-    assert "inserted strategist.directive v1" in out and "activated narrator v1" in out
+    assert "inserted strategist.directive v1" in out and "activated narrator v2" in out
+
+
+def test_narrator_v2_adds_the_caption_format_block():
+    n = pa.load("narrator")
+    assert n.version == "v2"
+    text = n.system_text
+    assert text.startswith("You write one caption for the Mission Control screen of <COMPANY>")
+    assert text.index("# Caption format") < text.index("# Communicating clearly")
+    assert "one sentence, or two at most" in text and "240 characters" in text
