@@ -1,0 +1,106 @@
+{
+  "title": "Postmortem",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "incident_ref",
+    "root_cause",
+    "evidence_refs",
+    "confidence",
+    "lesson",
+    "handoff_to"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "trace_full",
+          "mission_events_full"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "incident_ref": {
+      "type": "string",
+      "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+    },
+    "root_cause": {
+      "type": "string"
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    },
+    "confidence": {
+      "type": "number"
+    },
+    "lesson": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lesson_text",
+        "evidence_refs",
+        "applies_to"
+      ],
+      "properties": {
+        "lesson_text": {
+          "type": "string"
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^(qual|flight|receipt):[A-Za-z0-9_.:@-]+$"
+          }
+        },
+        "applies_to": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "strategist",
+              "engineer.flight",
+              "engineer.site",
+              "reviewer"
+            ]
+          }
+        }
+      }
+    },
+    "handoff_to": {
+      "type": "string",
+      "enum": [
+        "engineer.flight",
+        "engineer.site",
+        "strategist",
+        "none"
+      ]
+    }
+  }
+}

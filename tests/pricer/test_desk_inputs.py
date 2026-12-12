@@ -40,7 +40,8 @@ def _seed(c):
         "recent_trades": [{"node_id": "leo_return", "commodity": "lox", "price": 1450, "quantity": 5}]})
     _market(c, "macro", 499, {"rare_metals": {"q_world": 100, "q_cap": 135}})
     _ins(c, "world_snapshots", snapshot_id="s1", tick=498, source="state", fetched_ms=1,
-         payload_json=json.dumps({"inventories": {"leo_return": {"lox": 20}, "earth_kourou": {"pgms": 4}}}))
+         payload_json=json.dumps({"inventories": {"leo_return": {"lox": 20}, "earth_kourou": {"pgms": 4}},
+                                   "off_earth_provenance": {"earth_kourou": {"pgms": 4}}}))
     _ins(c, "assembly_telemetry", assembly_id="asm-1", tick=500, stream_epoch=0, node_id="leo_return",
          link_tier="high_gain_pass", shape="full", payload_json="{}")
     _ins(c, "missions", mission_id="AC-asm-1", workflow="asset_care", subject_ref="asm-1", state="OPERATING",
@@ -205,3 +206,15 @@ def test_daemon_evaluation_is_read_only_and_replays_the_same_orders(engine):
     assert {action["kind"] for batch in expected.batches for action in batch["actions"]} == {
         "post_market_order", "spot_trade",
     }
+
+
+def test_export_needs_provenance_in_addition_to_custody(engine):
+    with engine.begin() as c:
+        _seed(c)
+        for proved in (0, 1, 10):
+            data = {"inventories": {"earth_kourou": {"pgms": 4}}}
+            if proved:
+                data["off_earth_provenance"] = {"earth_kourou": {"pgms": proved}}
+            c.execute(text("UPDATE world_snapshots SET payload_json=:p"), {"p":json.dumps(data)})
+            di = inputs.load(c)
+            assert di.context.export_holdings.get(("earth_kourou","pgms"),0) == min(proved,4)

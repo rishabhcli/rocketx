@@ -1,12 +1,10 @@
 """The tool layer (research/14 §5): strict definitions, semantic input checks and implementations.
 
-Implementations read our DB and call the twin library ground_segment/twin/api.py in-process; only
-twin_run and twin_replay (and later site_twin_run) write twin_runs rows, through the library, with
-requested_by_task set to this task. Each result is one JSON object of at most ~8 KB. Errors are
-ToolError(code, message) with the research/14 §5.1 codes; the gateway sends them back as
-{"error": {"code", "message"}} with is_error true, so the model can fix the call.
-
-Not yet in the twin library: site_twin_run returns an "internal" error naming that.
+Implementations read our DB and call the twin library ground_segment/twin/api.py in-process; twin_run,
+site_twin_run and twin_replay write twin_runs rows, through the library, with requested_by_task set to
+this task. Each result is one JSON object of at most ~8 KB. Errors are ToolError(code, message) with the
+research/14 §5.1 codes; the gateway sends them back as {"error": {"code", "message"}} with is_error true,
+so the model can fix the call.
 """
 from __future__ import annotations
 
@@ -26,6 +24,7 @@ TOOLSETS: dict[str, tuple[str, ...]] = {
     "engineer.site": ("asset_status", "top_events", "qual_results", "site_twin_run", "twin_run_summary"),
     "engineer.calibration": ("twin_diff", "trace_summary", "twin_replay"),
     "reviewer": ("qual_results", "twin_run_summary", "trace_summary", "twin_run", "site_twin_run"),
+    "incident_analyst": ("trace_summary", "top_events", "qual_results"),
 }
 RESULT_MAX_BYTES = 8000
 TIMEOUT_S = {"twin_run": 60.0, "site_twin_run": 60.0, "twin_replay": 30.0}
@@ -186,12 +185,37 @@ class ToolLayer:
         return _fit(json.loads(row[0]))
 
     def site_twin_run(self, a: dict) -> dict:
+        from ground_segment.twin import api, site_sim
         cap = SCENARIO_CAP.get(self.role, 7)
         if not a["scenarios"] or len(a["scenarios"]) > cap:
             raise ToolError("out_of_bounds", f"scenarios: 1 to {cap} per call for the {self.role}")
+        bad = [s for s in a["scenarios"] if s not in site_sim.SITE_SCENARIOS]
+        if bad:
+            raise ToolError("invalid_argument", f"unknown site scenarios: {bad}")
         if not 1 <= a["ticks"] <= 72:
             raise ToolError("out_of_bounds", f"ticks must be in [1, 72], got {a['ticks']}")
-        raise ToolError("internal", "the site twin is not in the twin library yet; list this check in cannot_verify")
+        seed = a["seed"]
+        if not isinstance(seed, int) or isinstance(seed, bool) or not 0 <= seed <= 9999:
+            raise ToolError("out_of_bounds", f"seed must be an integer 0-9999, got {seed!r}")
+        try:
+            params = site_sim.validate_site_params(dict(a["params"]))
+        except ValueError as e:
+            raise ToolError("out_of_bounds", str(e)) from None
+        with self.engine.connect() as c:
+            prog = c.execute(text("SELECT source_text FROM programs WHERE program_hash = :h AND mode = 'site'"),
+                             {"h": a["program_hash"]}).first()
+        if prog is None:
+            raise ToolError("not_found", f"no site program {a['program_hash']}")
+
+        def run() -> str:
+            return api.run_site("", params, scenarios=list(a["scenarios"]), ticks=int(a["ticks"]),
+                                seeds=[seed], requested_by_task=self.task_id, db_url=self._db_url(),
+                                base_source=prog.source_text)
+        try:
+            run_id = self._timed("site_twin_run", run)
+        except api.TwinInputError as e:
+            raise ToolError("invalid_argument", str(e)) from None
+        return _fit(api.summary(run_id, db_url=self._db_url()))
 
     def twin_diff(self, a: dict) -> dict:
         with self.engine.connect() as c:

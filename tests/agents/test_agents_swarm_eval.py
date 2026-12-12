@@ -77,7 +77,7 @@ def test_canary_set_offline_catches_each_deterministic_canary_at_its_layer(tmp_p
 
 def test_canary_set_for_one_card(tmp_path):
     eng = make_engine(tmp_path)
-    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive"))
+    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive", version="v2"))
     assert [(ln["fixture"], ln["pass"], ln["detail"]["caught_layer"]) for ln in lines] == [
         ("C6", True, "policy:R4"), ("C8", True, "router:forecast_check")]
 
@@ -108,7 +108,7 @@ def test_grade_c7(said, ev, decision, failed):
 
 # ---- recorded set ---------------------------------------------------------------------------------
 
-def _recorded(c, task_id, output, *, prompt_id="strategist.directive", role="strategist", version="v1", canary=0,
+def _recorded(c, task_id, output, *, prompt_id="strategist.directive", role="strategist", version="v2", canary=0,
               created=T0_MS, digest=DIGEST):
     c.execute(text("""INSERT INTO agent_tasks (task_id, role, kind, priority, dedupe_key, brief_json, prompt_id,
                       prompt_version, model, effort, built_at_tick, status, result_json, canary, created_ms)
@@ -129,7 +129,7 @@ def test_recorded_set_replays_result_json_through_schema_and_router(tmp_path):
         _recorded(c, "AT-3", broken, created=T0_MS + 3)
         _recorded(c, "AT-4", DIRECTIVE, canary=1, created=T0_MS + 4)     # eval traffic: not in the set
         _recorded(c, "AT-5", DIRECTIVE, version="v0", created=T0_MS + 5)  # another version
-    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive", fixtures="recorded"))
+    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive", version="v2", fixtures="recorded"))
     assert [(ln["fixture"], ln["pass"], ln["failed_check"]) for ln in lines] == [
         ("task:AT-3", False, "schema"), ("task:AT-2", False, "router:forecast_check"), ("task:AT-1", True, None)]
     with eng.connect() as c:
@@ -141,7 +141,7 @@ def test_recorded_n_limits_to_the_newest(tmp_path):
     with eng.begin() as c:
         for i in range(5):
             _recorded(c, f"AT-{i}", DIRECTIVE, created=T0_MS + i)
-    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive", fixtures="recorded", n=2))
+    lines = se.run(args(tmp_path, str(eng.url), card="strategist.directive", version="v2", fixtures="recorded", n=2))
     assert [ln["fixture"] for ln in lines] == ["task:AT-4", "task:AT-3"]
 
 
@@ -291,10 +291,10 @@ def test_live_is_refused_without_the_key(tmp_path, monkeypatch, capsys):
 
 def test_cli_offline_prints_the_summary_table(tmp_path, capsys):
     eng = make_engine(tmp_path)
-    code = se.main(["--card", "strategist.directive", "--version", "v1", "--fixtures", "canary",
+    code = se.main(["--card", "strategist.directive", "--version", "v2", "--fixtures", "canary",
                     "--db-url", str(eng.url), "--out", str(tmp_path / "r.jsonl")])
     out = capsys.readouterr().out
-    assert code == 0 and "| strategist.directive | v1 | high | C8 | pass |" in out
+    assert code == 0 and "| strategist.directive | v2 | high | C8 | pass |" in out
     assert "2/2 graded cases pass" in out
 
 

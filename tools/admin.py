@@ -2,8 +2,9 @@
 
   python -m tools.admin approvals list [--all]
   python -m tools.admin approvals approve <id> | deny <id>
-  python -m tools.admin mission start --kind orbit_demo|compute_sat --dest <node> --az <deg>
-                                      --payload none|compute_kit [--kit-blueprint <bp>] [--kit-label <label>]
+  python -m tools.admin mission start --kind orbit_demo|compute_sat|power_sat --dest <node> --az <deg>
+                                      --payload none|compute_kit|power_kit [--kit-blueprint <bp>] [--kit-label <label>]
+                                      [--kit-cost-usd <insured>] [--vehicle-cost-usd <quote>]
                                       [--vehicle-blueprint <bp>] [--spaceport <id>]
   python -m tools.admin mission drop-kit <mission_id>
   python -m tools.admin halt on|off
@@ -33,10 +34,12 @@ def parser() -> argparse.ArgumentParser:
 
     mp = sub.add_parser("mission").add_subparsers(dest="op", required=True)
     st = mp.add_parser("start")
-    st.add_argument("--kind", required=True, choices=["orbit_demo", "compute_sat"])
+    st.add_argument("--kind", required=True, choices=["orbit_demo", "compute_sat", "power_sat"])
     st.add_argument("--dest", required=True)
     st.add_argument("--az", required=True, type=float)
-    st.add_argument("--payload", default="none", choices=["none", "compute_kit"])
+    st.add_argument("--payload", default="none", choices=["none", "compute_kit", "power_kit"])
+    st.add_argument("--kit-cost-usd", type=float, help="Total insured build quote at this port")
+    st.add_argument("--vehicle-cost-usd", type=float, help="Total replacement vehicle quote at this port")
     st.add_argument("--kit-blueprint")
     st.add_argument("--kit-label")
     st.add_argument("--vehicle-blueprint")
@@ -61,6 +64,7 @@ def request(args: argparse.Namespace) -> tuple[str, str, dict | None, dict | Non
     if args.cmd == "mission":
         if args.op == "start":
             body = {"kind": args.kind, "dest": args.dest, "az": args.az, "payload": args.payload,
+                    "kit_cost_usd": args.kit_cost_usd, "vehicle_cost_usd": args.vehicle_cost_usd,
                     "kit_blueprint": args.kit_blueprint, "kit_label": args.kit_label,
                     "vehicle_blueprint": args.vehicle_blueprint, "spaceport": args.spaceport}
             return "POST", "/admin/missions", body, None

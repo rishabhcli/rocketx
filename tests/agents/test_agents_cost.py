@@ -92,5 +92,23 @@ def test_tier1_card_settings_match_research_14_table():
     assert r.betas() == ["server-side-fallback-2026-07-01"]
     assert cards.CARDS["engineer.calibration"].tool_cap == 8
     assert cards.CARDS["engineer.site"].default_priority == 0
-    assert set(cards.CARDS) == {"strategist.directive", "strategist.ruling", "engineer.flight",
-                                "engineer.calibration", "engineer.site", "reviewer", "narrator"}
+    assert (cards.CARDS["design_bureau_worker"].mode, cards.CARDS["design_bureau_worker"].kind,
+            cards.CARDS["design_bureau_worker"].effort, cards.CARDS["design_bureau_worker"].max_tokens,
+            cards.CARDS["design_bureau_worker"].tool_cap, cards.CARDS["design_bureau_worker"].deadline_ticks) == (
+        None, "candidate", "low", 4096, 0, 180)
+    assert (cards.CARDS["deals_pricer.bid"].mode, cards.CARDS["deals_pricer.bid"].kind,
+            cards.CARDS["deals_pricer.bid"].effort, cards.CARDS["deals_pricer.bid"].max_tokens,
+            cards.CARDS["deals_pricer.bid"].tool_cap, cards.CARDS["deals_pricer.bid"].deadline_ticks) == (
+        "bid", "bid_vote", "low", 2048, 0, 60)
+    assert (cards.CARDS["deals_pricer.reply"].mode, cards.CARDS["deals_pricer.reply"].kind,
+            cards.CARDS["deals_pricer.reply"].effort, cards.CARDS["deals_pricer.reply"].max_tokens,
+            cards.CARDS["deals_pricer.reply"].tool_cap, cards.CARDS["deals_pricer.reply"].deadline_ticks) == (
+        "reply", "deal_reply", "low", 2048, 0, 60)
+    assert (cards.CARDS["incident_analyst"].mode, cards.CARDS["incident_analyst"].kind,
+            cards.CARDS["incident_analyst"].effort, cards.CARDS["incident_analyst"].max_tokens,
+            cards.CARDS["incident_analyst"].tool_cap, cards.CARDS["incident_analyst"].deadline_ticks) == (
+        None, "postmortem", "medium", 8192, 8, 180)
+    assert set(cards.CARDS) == {
+        "strategist.directive", "strategist.ruling", "engineer.flight", "engineer.calibration", "engineer.site",
+        "reviewer", "narrator", "design_bureau_worker", "deals_pricer.bid", "deals_pricer.reply", "incident_analyst",
+    }

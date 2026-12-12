@@ -355,3 +355,30 @@ def test_free_only_mode_never_pulls_metered_telemetry_but_keeps_free_reads(engin
     assert server.count("/v1/company/whoami") >= 9
     assert rows(engine, "SELECT count(*) AS n FROM world_snapshots WHERE source = 'whoami'")[0]["n"] >= 9
     client.close()
+
+
+def test_optional_markets_preserve_each_servers_observation_tick(env):
+    engine, server, clock, world = env
+    set_tick(engine, server, 100)
+    for i, path in enumerate(("/v1/market/orderbook", "/v1/rfps", "/v1/p2p/listings", "/v1/leaderboard")):
+        server.overrides[path] = [httpx.Response(200, json={"tick": 90 + i})]
+        world.step()
+    assert {r["source"]: r["tick"] for r in rows(engine, "SELECT source,tick FROM market_snapshots WHERE source <> 'macro'")} == {
+        "orderbook": 90, "rfps": 91, "p2p_listings": 92, "leaderboard": 93}
+
+
+def test_ticked_catalog_refreshes_prices_and_risk_atomically(env):
+    engine, server, clock, world = env
+    base = {"tick": 100, "nodes": [{"id": "sso_polar", "collision_risk_pct": 1}],
+            "spot_prices_by_hub": {"earth": {"lox": 10}}, "modules": ["original"]}
+    updated = dict(base, tick=110, nodes=[{"id": "sso_polar", "collision_risk_pct": 100}],
+                   modules=["changed"], spot_prices_by_hub={"earth": {"lox": 20}})
+    server.overrides["/v1/catalog"] = [httpx.Response(200, json=x) for x in (base, {"tick": 108}, updated)]
+    def cache():
+        return {r["section"]: json.loads(r["payload_json"]) for r in rows(engine, "SELECT * FROM catalog_cache")}
+    assert world.ensure_catalog(100) == 4
+    assert world.ensure_catalog(107) == 0
+    assert world.ensure_catalog(108) == 0 and cache() == base
+    clock.sleep(6)
+    assert world.ensure_catalog(110) == 3
+    assert cache() == dict(updated, modules=["original"])

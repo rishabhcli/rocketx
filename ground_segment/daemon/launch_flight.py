@@ -40,7 +40,7 @@ DEPLOY_IN_ONE_BATCH = True
 
 
 def _has_kit(params: dict) -> bool:
-    return params.get("payload_kind") == "compute_kit" and not params.get("kit_dropped")
+    return params.get("payload_kind") in ("compute_kit", "power_kit") and not params.get("kit_dropped")
 
 
 # ---- reducer ---------------------------------------------------------------------------------
@@ -393,7 +393,10 @@ def _arrived(mid, params, world, batches, has_kit) -> list:
 
 def _deployed(params, world) -> list:
     rows = [r for r in (world.get("revenue") or []) if r["value"] is not None][-(OPERATING_RISES + 1):]
-    if len(rows) == OPERATING_RISES + 1 and all(b["value"] > a["value"] for a, b in zip(rows, rows[1:])):
+    if world.get("kit_unverified"):
+        return []
+    if len(rows) == OPERATING_RISES + 1 and all(
+            b["tick"] == a["tick"] + 1 and b["value"] > a["value"] for a, b in zip(rows, rows[1:])):
         return [Checkpoint("OPERATING", "revenue_rising", evidence_ref=rows[-1]["ref"],
                            detail={"counter": world.get("revenue_counter"), "values": [r["value"] for r in rows],
                                    "flight_ref": params.get("flight_ref"), "assembly_id": params.get("kit_label")})]
@@ -434,7 +437,9 @@ def _released(conn: Connection, mode: str, params: dict) -> dict | None:
             if dest in (None, params.get("destination_node")) and \
                     (bp is None or params.get("vehicle_blueprint_id") in (None, bp)):
                 return p
-        elif env.get("blueprint_id") in (None, params.get("kit_blueprint_id")) or not params.get("kit_blueprint_id"):
+        elif (env.get("destination_node") in (None, params.get("destination_node"))
+              and (env.get("blueprint_id") == params.get("kit_blueprint_id")
+                   or (not env.get("blueprint_id") and params.get("payload_kind") != "power_kit"))):
             return p
     return None
 
@@ -485,6 +490,14 @@ def add_world(conn: Connection, mission: dict, params: dict, w: dict) -> None:
         rows = conn.execute(text(f"""SELECT stream_epoch, seq, tick, {col} AS value FROM telemetry WHERE tick > :t
                                      ORDER BY stream_epoch DESC, tick DESC LIMIT :n"""),
                             {"t": int(mission["state_since_tick"]), "n": OPERATING_RISES + 1}).mappings().all()
+        # A company-wide rise alone cannot identify which asset earned it.
+        asset = conn.execute(text("""SELECT tick, alive, node_id, has_fault, health FROM assembly_telemetry
+            WHERE (label=:label OR assembly_id=:label) AND tick > :start ORDER BY tick DESC LIMIT 1"""),
+            {"label": params.get("kit_label"), "start": mission["state_since_tick"]}).first()
+        w["kit_unverified"] = (not asset or asset.alive == 0 or asset.has_fault or
+                               asset.node_id != params.get("destination_node") or
+                               asset.health is not None and asset.health <= 0.05 or
+                               w["tick"] - asset.tick > 1)
         w["revenue_counter"] = col
         w["revenue"] = [{"tick": int(r["tick"]), "value": None if r["value"] is None else float(r["value"]),
                          "ref": f"packet:{r['stream_epoch']}:{r['seq']}"} for r in reversed(rows)]

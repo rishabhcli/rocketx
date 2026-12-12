@@ -56,6 +56,14 @@ CARDS: dict[str, Card] = {c.prompt_id: c for c in (
     Card("reviewer", "reviewer", None, "review", FABLE, "medium", 16000, True, True, "1h", True, 6, 120, 2),
     Card("narrator", "narrator", None, "caption", HAIKU, "low", 1024, False, False, "5m", False, 0, 30, 3,
          thinking_disabled=True),
+    Card("design_bureau_worker", "design_bureau_worker", None, "candidate", FABLE, "low", 4096, False, False,
+         "1h", True, 0, 180, 2),
+    Card("deals_pricer.bid", "deals_pricer", "bid", "bid_vote", FABLE, "low", 2048, False, False,
+         "1h", True, 0, 60, 2),
+    Card("deals_pricer.reply", "deals_pricer", "reply", "deal_reply", FABLE, "low", 2048, False, False,
+         "1h", True, 0, 60, 2),
+    Card("incident_analyst", "incident_analyst", None, "postmortem", FABLE, "medium", 8192, True, True,
+         "1h", True, 8, 180, 2),
 )}
 
 TIER1_ROLES = ("strategist", "engineer", "reviewer", "narrator")

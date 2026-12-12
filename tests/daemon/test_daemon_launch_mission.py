@@ -215,7 +215,7 @@ def test_kit_mission_builds_kit_then_drop_kit(engine):
     program(engine, "sha256:fdir", "site", "qualifying")
     with engine.begin() as c:
         mid = mission_start(c, kind="compute_sat", dest="sso_polar", az=-15.0, spaceport="earth_esrange",
-                            payload="compute_kit", kit_blueprint="bp-kit-1", kit_label="RocketX-Compute-01")["mission_id"]
+                            payload="compute_kit", kit_cost_usd=199962, kit_blueprint="bp-kit-1", kit_label="RocketX-Compute-01")["mission_id"]
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:build:1", "queued")]
     kit = sim.sent[0]["actions"][0]

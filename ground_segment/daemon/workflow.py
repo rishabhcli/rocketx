@@ -180,6 +180,18 @@ def batch_view(conn: Connection, key: str) -> dict | None:
         FROM batch_actions WHERE batch_id = :b ORDER BY action_index"""), {"b": key}).mappings().all()
     out = dict(b)
     out["actions"] = [dict(a) for a in acts]
+    if acts and b["status"] in ("confirmed", "partial") and all(a["receipt_ok"] is not None for a in acts):
+        from ground_segment.pricer.costs import positive
+        # Only explicit receipt amounts release cash. Keep the reservation on ambiguous settlement.
+        charged = [a for a in acts if a["receipt_ok"] and a["kind"] in ("build_assembly", "spot_trade")]
+        amounts = []
+        for action in charged:
+            raw = conn.execute(text("SELECT payload_json FROM receipts WHERE stream_epoch=:e AND seq=:s"),
+                               {"e": action["receipt_epoch"], "s": action["receipt_seq"]}).scalar()
+            data = json.loads(raw or "{}")
+            amounts.append(positive((data.get("data") or data).get("cost_usd")))
+        if all(amounts):
+            out["settled_cost_usd"] = sum(amounts)
     last = [a for a in acts if a["receipt_seq"] is not None]
     out["evidence_ref"] = (f"receipt:{last[-1]['receipt_epoch']}:{last[-1]['receipt_seq']}" if last else None)
     return out

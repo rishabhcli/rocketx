@@ -208,7 +208,7 @@ async def run(engine: Engine, gateway: Gateway, *, n_workers: int = cards.GLOBAL
                for i in range(n_workers)]
     stop = asyncio.Event()
     started = time.monotonic()
-    last = {"sweep": float("-inf"), "hk": float("-inf")}
+    last = {"sweep": float("-inf"), "hk": float("-inf"), "canary": float("-inf")}
 
     def control_once() -> None:
         now = time.monotonic()
@@ -225,6 +225,10 @@ async def run(engine: Engine, gateway: Gateway, *, n_workers: int = cards.GLOBAL
             if now - last["hk"] >= 60.0:
                 router.housekeeping(c, tick=cur[1])
                 last["hk"] = now
+            if now - last["canary"] >= 1200.0:
+                if db.policy_param(c, "tier2_unlocked"):
+                    router.run_scheduled_canary(c, tick=cur[1])
+                    last["canary"] = now
 
     async def control_loop() -> None:
         while not stop.is_set():

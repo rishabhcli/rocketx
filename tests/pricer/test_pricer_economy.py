@@ -69,7 +69,7 @@ def test_economy_money_burn_and_resources(engine):
     assert m["committed_missions_usd"] == 1_100_000
     assert m["free_cash_usd"] == 3_931_000 - 600_000 - 1_100_000
     assert m["net_burn_per_tick_usd"] == 1_000.0                    # cash falling $1k/tick
-    assert m["runway_ticks_to_reserve"] == (3_931_000 - 600_000) // 1_000
+    assert m["runway_ticks_to_reserve"] == (3_931_000 - 600_000 - 1_100_000) // 1_000
     assert e["revenue"]["avg_30_ticks_by_lane"]["b_compute"] == 500.0
     assert e["spend"]["hitl_usd"] == 2_000
     assert e["resources"]["totals"] == {"assemblies": 1, "alive": 1, "faults": 0, "fuel_t": 12.5, "battery_kwh": 80.0}

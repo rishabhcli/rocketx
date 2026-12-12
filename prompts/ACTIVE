@@ -1,7 +1,13 @@
 # Pinned active prompt versions: one "<prompt_id> <version>" per line (research/14 §10).
 # Applied by: python -m tools.prompt_release --sync-from-repo --activate-pinned
-strategist.directive v1
+strategist.directive v2
+strategist.ruling v1
 engineer.flight v1
+engineer.site v1
 engineer.calibration v1
 reviewer v2
 narrator v2
+design_bureau_worker v1
+deals_pricer.bid v1
+deals_pricer.reply v1
+incident_analyst v1

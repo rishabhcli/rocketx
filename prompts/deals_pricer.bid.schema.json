@@ -1,0 +1,65 @@
+{
+  "title": "BidVote",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "rfp_id",
+    "ask_usd",
+    "p_deliver",
+    "justification",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "capacity_calendar",
+          "rfp_history"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "rfp_id": {
+      "type": "string"
+    },
+    "ask_usd": {
+      "type": "number"
+    },
+    "p_deliver": {
+      "type": "number"
+    },
+    "justification": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}

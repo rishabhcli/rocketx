@@ -72,6 +72,8 @@ def test_experiment_2_fuel_buy(engine):
     shot = process.start_experiment(engine, 2, "receipt:0:4412", 200_000, 100)
     assert (shot["lo"], shot["hi"]) == (-24_000, -4_000) and shot["subject_ref"] == "experiment:NX-2"
     with engine.begin() as c:   # the buy lands: NEV down $14k
+        c.execute(text("INSERT INTO receipts (stream_epoch,seq,tick,ok,summary,payload_json) "
+                       "VALUES (0,4412,101,1,'fuel','{}')"))
         for t in range(101, 107):
             _whoami(c, t, 3_986_000, 3_800_000)
             _pulse(c, t, 3_800_000)

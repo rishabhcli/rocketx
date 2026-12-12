@@ -20,6 +20,11 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("once")
     sub.add_parser("economy")
+    quote = sub.add_parser("quote", help="record an operator quote backed by a recent fuel receipt")
+    quote.add_argument("--receipt", required=True)
+    quote.add_argument("--destination", required=True)
+    for name in ("fuel", "vehicle", "fees"):
+        quote.add_argument(f"--{name}-usd", type=float, required=True)
     ex = sub.add_parser("experiment")
     ex.add_argument("action", choices=["start"])
     ex.add_argument("n", type=int, choices=[2, 3, 4, 5, 6])
@@ -48,10 +53,19 @@ def main(argv=None) -> int:
     if args.cmd == "once":
         print(json.dumps(process.step(engine, state)))
         return 0
+    if args.cmd == "quote":
+        from .opportunities import record_quote
+        with engine.begin() as conn:
+            result = record_quote(conn, args.receipt, args.destination, args.fuel_usd, args.vehicle_usd, args.fees_usd)
+            if result is None:
+                print("Missing current company, matched fuel receipt or valid quote components", file=sys.stderr)
+                return 1
+            print(json.dumps(result))
+        return 0
     if args.cmd == "experiment":
         shot = process.start_experiment(engine, args.n, args.action_ref, args.spend, args.tick)
         if shot is None:
-            print("no nev_samples yet; start the pricer loop first", file=sys.stderr)
+            print("no fresh company NEV observation for the start tick", file=sys.stderr)
             return 1
         print(json.dumps({"started": f"NX-{args.n}", "shot": shot, "registered": process.shots.register(shot, engine)}))
         return 0

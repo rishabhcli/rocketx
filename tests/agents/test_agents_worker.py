@@ -162,10 +162,12 @@ def test_strategist_digest_trend_programs_payback_and_swarm(tmp_path):
         c.execute(text("UPDATE telemetry SET orbital_compute_revenue_usd = 0 WHERE tick = 782"))
         c.execute(text("""INSERT INTO payback_rows (row_id, tick, lane, option_key, capex_usd, revenue_per_tick_usd,
                           payback_ticks, inputs_json) VALUES
-                          ('p1', 800, 'b_compute', 'second_pad_dish_n2', 900000, 1700, 520, '{}'),
-                          ('p2', 800, 'b_compute', 'cluster_leo_duty0.43', 1200000, 5600, 212, '{}'),
-                          ('p3', 800, 'c_energy', 'power_leo', 1500000, 0, NULL, '{}'),
+                          ('p1', 810, 'b_compute', 'second_pad_dish_n2', 900000, 1700, 520, '{}'),
+                          ('p2', 810, 'b_compute', 'cluster_leo_duty0.43', 1200000, 5600, 212, '{}'),
+                          ('p3', 810, 'c_energy', 'power_leo', 1500000, 0, NULL, '{}'),
                           ('p0', 700, 'b_compute', 'stale_row', 1, 1, 1, '{}')"""))
+        c.execute(text("UPDATE payback_rows SET inputs_json=:p WHERE tick=810"),
+                  {"p": json.dumps({"market_valid": {"source": "macro@809", "value": True}})})
         c.execute(text("""INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json,
                           status, created_ms) VALUES
                           ('sha256:aa', 'flight', 'ascent', 'base', 's', '{}', '{"destination_node":"leo_return"}', 'released', 3),

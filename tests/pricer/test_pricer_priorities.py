@@ -1,4 +1,4 @@
-"""The ranked build priorities: GEO for the next kit, second dish as soon as R16 allows (pre-ordered)."""
+"""The ranked build priorities: require evidence before expansion."""
 import json
 
 import pytest
@@ -55,21 +55,21 @@ def test_without_a_program_hold_the_registered_kit(engine):
     assert "released flight and site envelopes" in r[0]["why"]
 
 
-def test_dish_waits_then_preorders_before_the_tipping_cluster(engine):
+def test_dish_waits_for_operating_income_even_with_a_kit_in_flight(engine):
     with engine.begin() as c:
         _geo_program(c)
         _live_macro(c)
         for i in (1, 2, 3):
             _cluster(c, i, "geo_ring")
         r = priorities.recommend(c)
-        assert r[1]["action"] == "Second pad + dish after cluster 4"
-        # A fourth GEO kit is in flight: order the pad now so its 12-tick build finishes in time.
+        assert r[1]["action"] == "Hold second pad and dish"
+        # A fueled kit is not operating capacity.
         _ins(c, "missions", mission_id="LM-D-9-0", workflow="launch_mission", subject_ref="v", state="FUELED",
              state_since_tick=190, params_json=json.dumps({"payload_kind": "compute_kit", "destination_node": "geo_ring"}),
              created_ms=9, updated_ms=9)
         r = priorities.recommend(c)
-    assert r[1]["action"].startswith("Request the second pad with ground dish now") and r[1]["priority"] == "high"
-    assert r[1]["refs"] == ["metric:payback:second_pad_dish_n4"]
+    assert r[1]["action"] == "Hold second pad and dish"
+    assert "30 ticks" in r[1]["why"] and r[1]["refs"] == []
 
 
 def test_leo_fleet_needs_more_clusters(engine):
@@ -78,7 +78,7 @@ def test_leo_fleet_needs_more_clusters(engine):
         for i in range(3):
             _cluster(c, i, "leo_return")
         r = priorities.recommend(c)
-    assert r[1]["action"] == "Second pad + dish after cluster 6"
+    assert r[1]["action"] == "Hold second pad and dish"
     assert r[2]["priority"] == "rule"
 
 

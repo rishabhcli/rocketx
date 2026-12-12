@@ -17,6 +17,8 @@ touches a registration column. Where a source table has no writer yet, the shot 
 """
 from __future__ import annotations
 
+from . import store
+
 import json
 import logging
 
@@ -312,7 +314,7 @@ def _operating_tick(c: Connection, subject_ref: str) -> int | None:
         like = f'%"{esc}"%'
         return c.execute(text("""
             SELECT min(e.tick) FROM mission_events e JOIN missions m ON m.mission_id = e.mission_id
-            WHERE e.to_state = 'OPERATING' AND m.workflow = 'launch_mission'
+            WHERE e.to_state = 'OPERATING' AND m.workflow IN ('launch_mission','asset_care')
               AND (m.subject_ref = :asm OR m.subject_ref = :aref
                    OR m.params_json LIKE :like ESCAPE '\\' OR e.detail_json LIKE :like ESCAPE '\\')"""),
             {"asm": asm, "aref": subject_ref, "like": like}).scalar()
@@ -335,7 +337,16 @@ def observe_asset_revenue(c: Connection, p: dict) -> Obs | None:
     if len(pulses) < OPERATING_WINDOW_TICKS:
         return None
     end = pulses[-1]
-    value = (_revenue(end) - _revenue(base)) / (int(end["tick"]) - int(base["tick"]))
+    if p.get("basis_ref", "").startswith("metric:payback:cluster_"):
+        from .process import compute_assets
+        if len(compute_assets(c, op + OPERATING_WINDOW_TICKS)) > 1:
+            return None
+        changes = store.counter_growth(c, op, op + OPERATING_WINDOW_TICKS)
+        if changes is None or end["tick"] != op + OPERATING_WINDOW_TICKS:
+            return None
+        value = changes[0] / OPERATING_WINDOW_TICKS
+    else:
+        value = (_revenue(end) - _revenue(base)) / (int(end["tick"]) - int(base["tick"]))
     return round(value, 6), _packet(end), int(end["tick"])
 
 
@@ -366,10 +377,31 @@ def observe_payback(c: Connection, p: dict) -> Obs | None:
     if inputs is None:
         return None
     capex, base = inputs
+    pad = p["basis_ref"].startswith("metric:payback:second_pad_dish_n")
+    if pad:
+        # Credit only the increase over pre-order compute receipts, from verified activation.
+        mission = c.execute(text("""SELECT state, state_since_tick, params_json FROM missions
+            WHERE workflow='capex' AND mission_id=:mid"""), {"mid":p["subject_ref"].removeprefix("mission:")}).first()
+        if not mission or mission.state != "OPERATIONAL":
+            return None
+        params = _loads(mission.params_json)
+        baseline = params.get("baseline_usd_per_tick")
+        if baseline is None:
+            return None
+        base = c.execute(text(f"{_TEL} WHERE tick=:t"), {"t":mission.state_since_tick}).mappings().first()
+        if not base or base["orbital_compute_revenue_usd"] is None:
+            return None
     for r in c.execute(text(f"{_TEL} WHERE tick > :t ORDER BY tick"), {"t": base["tick"]}).mappings():
         if p["due_tick"] is not None and r["tick"] > p["due_tick"]:
             return None   # not repaid by due_tick: _payback_overdue grades the miss
-        if _revenue(r) - _revenue(base) >= capex:
+        if pad:
+            if r["stream_epoch"] != base["stream_epoch"] or r["orbital_compute_revenue_usd"] is None:
+                return None
+            earned = (r["orbital_compute_revenue_usd"] - base["orbital_compute_revenue_usd"]
+                      - baseline * (r["tick"] - base["tick"]))
+        else:
+            earned = _revenue(r) - _revenue(base)
+        if earned >= capex:
             return float(int(r["tick"]) - int(p["made_tick"])), _packet(r), int(r["tick"])
     return None
 
@@ -391,15 +423,17 @@ def observe_nev_experiment(c: Connection, p: dict) -> Obs | None:
     """ΔNEV from nev_samples between the experiment's start_tick and end_tick (metric:nev@<end_tick>)."""
     if not p["subject_ref"].startswith("experiment:"):
         return None
-    e = c.execute(text("SELECT start_tick, end_tick, delta_usd FROM nev_experiments WHERE experiment_id = :x"),
+    e = c.execute(text("SELECT start_tick, end_tick, delta_usd, verdict FROM nev_experiments WHERE experiment_id = :x"),
                   {"x": p["subject_ref"][len("experiment:"):]}).mappings().first()
     if e is None or e["end_tick"] is None:
         return None
+    if e["verdict"] == "inconclusive":
+        return None
+    if e["delta_usd"] is not None:
+        return float(e["delta_usd"]), f"metric:nev@{e['end_tick']}", int(e["end_tick"])
     start, end = _nev_at_or_before(c, int(e["start_tick"])), _nev_at_or_before(c, int(e["end_tick"]))
     if start is not None and end is not None and end["tick"] > start["tick"]:
         value = float(end["nev_usd"]) - float(start["nev_usd"])
-    elif e["delta_usd"] is not None:
-        value = float(e["delta_usd"])
     else:
         return None
     return value, f"metric:nev@{e['end_tick']}", int(e["end_tick"])

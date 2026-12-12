@@ -10,6 +10,7 @@ from agents_fixtures import make_engine
 from ground_segment.agents import cards, prompt_assembly as pa
 from tools import prompt_release as rel
 
+ALL_CARDS = tuple(pa.SPECS)
 V1 = ("strategist.directive", "engineer.flight", "engineer.calibration", "reviewer", "narrator")
 UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength", "maxLength",
                "maxItems", "oneOf", "not", "$ref", "uniqueItems"}
@@ -17,7 +18,7 @@ UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "mu
 
 def test_committed_prompt_files_match_a_fresh_build():
     built = pa.build_all()
-    assert set(p.name for p in built) == {f"{i}{ext}" for i in V1 for ext in (".md", ".schema.json")} | {"tools.json"}
+    assert set(p.name for p in built) == {f"{i}{ext}" for i in ALL_CARDS for ext in (".md", ".schema.json")} | {"tools.json"}
     for path, content in built.items():
         assert path.read_text() == content, f"{path} is stale: run python -m tools.prompt_release --build"
 
@@ -52,7 +53,7 @@ def _unions(node):
     return n
 
 
-@pytest.mark.parametrize("prompt_id", V1)
+@pytest.mark.parametrize("prompt_id", ALL_CARDS)
 def test_schemas_follow_the_structured_output_rules(prompt_id):
     schema = pa.load(prompt_id).schema
     problems = []
@@ -63,10 +64,11 @@ def test_schemas_follow_the_structured_output_rules(prompt_id):
 
 def test_research_examples_validate_against_their_schemas():
     research = pa.RESEARCH_14.read_text()
-    for prompt_id in V1:
+    for prompt_id in ALL_CARDS:
         name = pa.SPECS[prompt_id].schema_name
         examples = pa.instances(research, name)
-        assert examples or name in ("Caption", "CalibrationDiagnosis"), name
+        if name in ("Directive", "ParamPatch", "Review"):
+            assert examples, name
         for ex in examples:
             jsonschema.validate(ex, pa.load(prompt_id).schema)
 
@@ -88,7 +90,7 @@ def test_assembly_order_per_card():
 
 
 def test_front_matter_matches_the_card_settings():
-    for prompt_id in V1:
+    for prompt_id in ALL_CARDS:
         p = pa.load(prompt_id)
         c = cards.card(prompt_id)
         assert (p.prompt_id, p.version, p.model, p.effort) == (prompt_id, pa.SPECS[prompt_id].version, c.model, c.effort)
@@ -101,7 +103,7 @@ def test_v1_carries_forecast_guard_and_program_subject():
 
 
 def test_active_file_pins_the_current_version_of_each_card():
-    assert rel.read_pins(pa.PROMPTS_DIR) == [(i, pa.SPECS[i].version) for i in V1]
+    assert rel.read_pins(pa.PROMPTS_DIR) == [(i, pa.SPECS[i].version) for i in ALL_CARDS]
 
 
 # ---- the release command -------------------------------------------------------------------
@@ -163,7 +165,7 @@ def test_activate_leaves_exactly_one_active_version(tmp_path):
 def test_sync_from_repo_then_activate_pinned(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        pins = [(i, pa.SPECS[i].version) for i in V1]
+        pins = [(i, pa.SPECS[i].version) for i in ALL_CARDS]
         assert sorted(rel.sync_from_repo(c, company="A")) == sorted(pins)
         assert rel.sync_from_repo(c, company="A") == []
         assert rel.activate_pinned(c) == pins
@@ -176,7 +178,7 @@ def test_cli_sync_and_activate(tmp_path, capsys):
     url = f"sqlite:///{tmp_path / 't.db'}"
     assert rel.main(["--sync-from-repo", "--activate-pinned", "--company", "A", "--db-url", url]) == 0
     out = capsys.readouterr().out
-    assert "inserted strategist.directive v1" in out and "activated narrator v2" in out
+    assert "inserted strategist.directive v2" in out and "activated narrator v2" in out
 
 
 def test_narrator_v2_adds_the_caption_format_block():

@@ -87,10 +87,24 @@ def evaluate(intent: dict, world: dict) -> dict:
         if sender not in allow:
             return _no("R3", reason="transfer to a counterparty not on the allowlist", counterparty_id=sender)
 
+    # Kit funding is cash-only. No borrowing without an implemented repayment workflow.
+    if "draw_credit" in kinds:
+        return _no("R4", reason="credit disabled")
+    if "build_assembly" in kinds:
+        from ground_segment.pricer.costs import positive
+        if not positive(intent.get("est_cost_usd")) or not math.isfinite(float(world.get("cash_usd", INF))):
+            return _no("R4", reason="missing build quote or cash telemetry")
+    if "build_earth_pad" in kinds and not world.get("pad_review_verified"):
+        return _no("R16", reason="pad purchase requires reviewed workflow")
     # R4 cash floor
     floor = float(world.get("reserve_floor_usd", 600000.0))
     cash = float(world.get("cash_usd", INF))
+    cash -= float(world.get("debt_usd", 0)) + float(world.get("reserved_usd", 0))
     cost = intent_cost(intent, world)
+    if cost > 0 and world.get("cash_unavailable"):
+        return _no("R15", reason="cash telemetry missing or stale")
+    if not math.isfinite(cost) or cost < 0 or math.isnan(cash):
+        return _no("R4", reason="invalid cost estimate")
     if cost > 0 and cash - cost < floor:
         return _no("R4", projected_cash_usd=cash - cost, reserve_floor_usd=floor, cost_usd=cost)
 
@@ -153,11 +167,20 @@ def build_world(conn: Connection, now_ms: int | None = None) -> dict:
         v = db.policy_param(conn, name)
         if v is not None:
             w[name] = float(v)
-    t = conn.execute(text("""SELECT tick, cash_usd, home_spaceport_id, home_clearance, home_next_clear_eta_ticks
+    t = conn.execute(text("""SELECT tick, cash_usd, credit_debt_usd, home_spaceport_id, home_clearance, home_next_clear_eta_ticks
                              FROM telemetry ORDER BY stream_epoch DESC, tick DESC LIMIT 1""")).mappings().first()
     if t:
         w.update(tick=int(t["tick"]), cash_usd=float(t["cash_usd"]), home_spaceport_id=t["home_spaceport_id"],
                  home_clearance=t["home_clearance"] or "clear", home_next_clear_eta_ticks=t["home_next_clear_eta_ticks"])
+        w["debt_usd"] = float(t["credit_debt_usd"])
+        from ground_segment.pricer import store
+        mids = store.catalog_section(conn, "spot_prices_by_hub") or {}
+        w["mid_price_usd_per_t"] = mids.get(t["home_spaceport_id"]) or {}
+    from ground_segment.desk.inputs import committed_budget, outstanding_delivery_cost
+    reserved, _, _, _ = committed_budget(conn, w.get("per_mission_cap_usd", 1500000))
+    w["reserved_usd"] = reserved + outstanding_delivery_cost(conn)
+    cursor = conn.execute(text("SELECT last_tick FROM stream_cursor WHERE id=1")).scalar()
+    w["cash_unavailable"] = not t or bool(cursor and cursor - t["tick"] > w.get("stale_data_ticks", 10))
     newest = conn.execute(text("SELECT max(received_ms) FROM stream_packets")).scalar()
     w["data_age_ticks"] = INF if newest is None else max(0.0, (now - int(newest)) / TICK_MS)
     from ground_segment.daemon.stands import stand_spend_last_hour

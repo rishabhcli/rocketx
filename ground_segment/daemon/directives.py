@@ -3,7 +3,7 @@
 Reads directives with status 'applied' (validated, clamped and, if needed, reviewed by S3's router) and
 re-checks every bound itself. missions_to_start[i] becomes launch_mission LM-<directive_id>-<i>; the id is
 the primary key, so a replayed directive can't start a mission twice. budget_caps and lane_weights become
-policy_params (set_by 'directive'), clamped to [min, max]. capex_requests wait for the capex workflow.
+policy_params (set_by 'directive'), clamped to [min, max]. Pad purchases require separate review and R16 evidence.
 """
 from __future__ import annotations
 
@@ -14,7 +14,9 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
-from ground_segment.daemon import policy
+from ground_segment.daemon import capex, investment, policy
+from ground_segment.pricer.reinvestment import COST_BUFFER, finite
+from ground_segment.pricer.opportunities import compute_options, STARTER_BLUEPRINT
 from ground_segment.daemon.workflow import SqlWorkflows
 
 log = logging.getLogger("daemon.directives")
@@ -53,6 +55,7 @@ def expand(conn: Connection, tick: int, world: dict | None = None, wf: SqlWorkfl
            now_ms: int | None = None) -> dict:
     wf = wf or SqlWorkflows()
     world = policy.build_world(conn, now_ms) if world is None else world
+    world = dict(world)
     started, blocked, clamps = [], [], []
     rows = conn.execute(text("""
         SELECT directive_id, directive_json FROM directives
@@ -69,6 +72,7 @@ def expand(conn: Connection, tick: int, world: dict | None = None, wf: SqlWorkfl
         for name in CAP_PARAMS:
             if caps.get(name) is not None:
                 c = _set_param(conn, name, caps[name], did)
+                world[name] = db.policy_param(conn, name)
                 if c:
                     clamps.append(c)
         weights = [w for w in d.get("lane_weights") or [] if isinstance(w, dict) and w.get("lane")]
@@ -81,11 +85,27 @@ def expand(conn: Connection, tick: int, world: dict | None = None, wf: SqlWorkfl
             mission_id = f"LM-{did}-{i}"
             if conn.execute(text("SELECT 1 FROM missions WHERE mission_id = :m"), {"m": mission_id}).first():
                 continue
-            if m.get("mission_kind") in TIER2_KINDS and not world.get("tier2_unlocked"):
+            budget = m.get("max_spend_usd")
+            expected = {"compute_sat": "compute_kit", "power_sat": "power_kit", "orbit_demo": "none"}
+            if not finite(budget) or budget <= 0:
+                decision = {"allowed": False, "rule_id": "R5", "detail": {"reason": "invalid mission budget"}}
+            elif m.get("mission_kind") in expected and expected[m["mission_kind"]] != m.get("payload_kind", "none"):
+                decision = {"allowed": False, "rule_id": "R4", "detail": {"reason": "payload does not match mission"}}
+            elif m.get("mission_kind") in TIER2_KINDS and not world.get("tier2_unlocked"):
                 decision = {"allowed": False, "rule_id": "tier2", "detail": {"reason": f"{m['mission_kind']} before the unlock"}}
             else:
                 decision = policy.evaluate({"kind": "directive_mission", "missions_to_start": [m],
                                             "max_spend_usd": m.get("max_spend_usd")}, world)
+            option = None
+            if decision["allowed"] and m.get("payload_kind") == "power_kit":
+                decision = {"allowed": False, "rule_id": "R4", "detail": {"reason": "power scenario requires a verified kit and operator quote"}}
+            if decision["allowed"] and m.get("payload_kind") == "compute_kit":
+                option = next((o for o in compute_options(conn) if o["destination_node"] == m.get("destination_node")), None)
+                if (not option or not option["eligible"] or m.get("vehicle_blueprint_id") != STARTER_BLUEPRINT
+                        or m.get("mission_kind") != "compute_sat" or option["as_of_tick"] < tick):
+                    decision = {"allowed": False, "rule_id": "R4", "detail": {"reason": "missing qualified compute opportunity"}}
+                elif option["cost_usd"] * COST_BUFFER > budget:
+                    decision = {"allowed": False, "rule_id": "R5", "detail": {"reason": "full launch exceeds mission budget"}}
             if not decision["allowed"]:
                 if not conn.execute(text("SELECT 1 FROM policy_blocks WHERE intent_ref = :r AND rule_id = :rid"),
                                     {"r": f"directive:{did}:{i}", "rid": decision["rule_id"]}).first():
@@ -99,12 +119,27 @@ def expand(conn: Connection, tick: int, world: dict | None = None, wf: SqlWorkfl
                       "spaceport_id": env.get("spaceport_id") or world.get("home_spaceport_id"),
                       "launch_azimuth_deg": env.get("launch_azimuth_deg"), "requested_by": f"directive:{did}"}
             if params["payload_kind"] == "compute_kit":
-                params["kit_blueprint_id"] = m.get("kit_blueprint_id") or env.get("kit_blueprint_id")
-                params["kit_label"] = m.get("kit_label") or env.get("kit_label")
+                params.update(investment.pin(option), kit_label=f"RocketX-{mission_id}")
             if wf.start(conn, "launch_mission", mission_id, mission_id, params, start_tick=tick, directive_id=did):
                 started.append(mission_id)
+                world["reserved_usd"] = world.get("reserved_usd", 0) + float(m.get("max_spend_usd") or 0)
                 log.info("directive_expanded directive=%s mission=%s", did, mission_id)
-        if d.get("capex_requests"):
-            log.info("capex_requests_pending directive=%s n=%s (capex workflow not built yet)", did,
-                     len(d["capex_requests"]))
+        for i, request in enumerate(d.get("capex_requests") or []):
+            mid, port = f"CX-{did}-{i}", request.get("spaceport_id")
+            if conn.execute(text("SELECT 1 FROM missions WHERE mission_id=:m"), {"m": mid}).first():
+                continue
+            decision = capex.decision(conn, world, tick, did, port)
+            if request.get("capex_kind") != capex.KIND:
+                decision = {"allowed": False, "rule_id": "R16", "detail": {"reason": "unknown capex kind"}}
+            if not decision["allowed"]:
+                ref = f"directive:{did}:capex:{i}"
+                if not conn.execute(text("SELECT 1 FROM policy_blocks WHERE intent_ref=:r AND rule_id=:rid"),
+                                    {"r": ref, "rid": decision["rule_id"]}).first():
+                    policy.record_block(conn, tick, decision, "capex", ref)
+                blocked.append((mid, decision["rule_id"]))
+                continue
+            if wf.start(conn, "capex", mid, port, {"kind": capex.KIND, "max_spend_usd": capex.COST},
+                        start_tick=tick, directive_id=did):
+                started.append(mid)
+                world["reserved_usd"] = world.get("reserved_usd", 0) + capex.COST
     return {"started": started, "blocked": blocked, "clamps": clamps}

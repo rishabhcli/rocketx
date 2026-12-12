@@ -5,7 +5,7 @@ Brief: research/10 section 9 item 2. Contract: research/13 section 2 (env, heade
 rfps) and 4.2 step 3 (compact snapshot trigger).
 
 Endpoints (resources/official-portal-offline.md, cited P:<line>):
-  GET /v1/catalog             public, $0, cache once (P:373-375, P:613, P:1841)
+  GET /v1/catalog             public, $0, refresh live sections (P:373-375, P:613, P:1841)
   GET /v1/company/whoami      Bearer, $0 wait-free; response has `tick` (P:304-318, P:623)
   GET /v1/market/macro        public, $0 wait-free (P:377-379, P:614)
   GET /v1/company/telemetry   Bearer, ?compact=1 (default) is the compact pull; 2 compact / 16 ticks
@@ -18,12 +18,12 @@ max(Retry-After, step), as in the portal's reference client (P:2099-2101).
 The current tick is stream_cursor.last_tick (the ingestor's cursor, as agents/spawner.py and web/app.py
 read it). Every time-based decision uses the injected clock; the HTTP client is injected too.
 
-TODO (after first-flight integration, research/10 section 9 item 2): leaderboard, rfps, p2p/listings,
-comms, and the 2-hour assembly_telemetry thinning.
+Market reads include order book, listings, RFPs and leaderboard. Each feed has its own timestamp.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import time
 from dataclasses import dataclass
@@ -90,7 +90,11 @@ class WorldCache:
         self._secret = auth.split(" ", 1)[1] if " " in auth else auth
         self._whoami = _Due()
         self._macro = _Due()
+        self._markets = {name: (_Due(), path) for name, path in (
+            ("orderbook", "/v1/market/orderbook"), ("rfps", "/v1/rfps"),
+            ("p2p_listings", "/v1/p2p/listings"), ("leaderboard", "/v1/leaderboard"))}
         self._catalog_done = False
+        self._catalog_tick = None
         self._catalog_retry_at = 0.0
         self._next_trigger_poll = 0.0
         self._compact_tried_tick: int | None = None   # last paid compact attempt, success or not
@@ -102,8 +106,8 @@ class WorldCache:
 
     def step(self) -> dict:
         out = {"catalog": 0, "whoami": 0, "macro": 0, "telemetry_compact": 0}
-        out["catalog"] = self.ensure_catalog()
         tick = self.current_tick()
+        out["catalog"] = self.ensure_catalog(tick)
         if self._whoami.due(tick, WHOAMI_EVERY_TICKS):
             self._whoami.last_tick = tick   # set even on failure: a dead endpoint is retried next cadence
             out["whoami"] = self.fetch_whoami(tick)
@@ -114,6 +118,12 @@ class WorldCache:
         if self.allow_metered and now >= self._next_trigger_poll:
             self._next_trigger_poll = now + TRIGGER_POLL_S
             out["telemetry_compact"] = self.maybe_compact(tick)
+        # One optional public GET per pass. Keep primary telemetry and macro ahead of desk data.
+        for source, (due, path) in self._markets.items():
+            if due.due(tick, 10):
+                due.last_tick = tick
+                self.fetch_market(source, path, tick)
+                break
         return out
 
     def run(self, loop_s: float = 0.5) -> None:
@@ -130,14 +140,20 @@ class WorldCache:
 
     # ---- catalog -----------------------------------------------------------------
 
-    def ensure_catalog(self) -> int:
-        """Once per DB: if catalog_cache has rows we never fetch again (cache once, P:613/P:1841)."""
-        if self._catalog_done:
+    def ensure_catalog(self, tick=None) -> int:
+        """Keep static data, refreshing ticked prices and risk as one snapshot."""
+        if not self._catalog_done:
+            with self.engine.connect() as c:
+                self._catalog_done = bool(c.execute(text("SELECT 1 FROM catalog_cache LIMIT 1")).scalar())
+                raw = c.execute(text("SELECT payload_json FROM catalog_cache WHERE section='tick'")).scalar()
+                if raw:
+                    try:
+                        self._catalog_tick = json.loads(raw)
+                    except ValueError:
+                        self._catalog_tick = -1
+        if self._catalog_done and (tick is None or self._catalog_tick is None or
+                                   type(self._catalog_tick) is int and 0 <= tick - self._catalog_tick < 8):
             return 0
-        with self.engine.connect() as c:
-            if int(c.execute(text("SELECT count(*) FROM catalog_cache")).scalar() or 0) > 0:
-                self._catalog_done = True
-                return 0
         now = self.clock.monotonic()
         if now < self._catalog_retry_at:
             return 0
@@ -151,6 +167,13 @@ class WorldCache:
             sections = body
         else:  # [CONFIRM] the docs show an object; keep a non-object body whole rather than drop it
             sections = {"_root": body}
+        if self._catalog_done:
+            live = ("tick", "nodes", "spot_prices_by_hub")
+            if (type(sections.get("tick")) is not int or not sections.get("nodes")
+                    or not sections.get("spot_prices_by_hub") or sections["tick"] < tick - 7):
+                self._catalog_retry_at = now + CATALOG_RETRY_S
+                return 0
+            sections = {k: sections[k] for k in live}
         at = self.clock.now_ms()
         with self.engine.begin() as c:
             for name, value in sections.items():
@@ -162,6 +185,7 @@ class WorldCache:
                       payload_json = excluded.payload_json, fetched_ms = excluded.fetched_ms"""),
                     {"s": str(name), "h": hashlib.sha256(payload.encode()).hexdigest(), "p": payload, "ms": at})
         self._catalog_done = True
+        self._catalog_tick = sections.get("tick")
         log.info("catalog cached: %d sections", len(sections))
         return len(sections)
 
@@ -182,15 +206,21 @@ class WorldCache:
         return 1
 
     def fetch_macro(self, tick: int) -> int:
-        body = self._get("/v1/market/macro")
-        if body is None:
+        return self.fetch_market("macro", "/v1/market/macro", tick)
+
+    def fetch_market(self, source, path, tick):
+        body = self._get(path)
+        if not isinstance(body, dict):
             return 0
-        # [CONFIRM] whether the macro body carries a tick; the docs list none (P:614), so we use the cursor tick.
+        try:
+            tick = int(body.get("tick", tick))
+        except (TypeError, ValueError):
+            return 0
         at = self.clock.now_ms()
         with self.engine.begin() as c:
             c.execute(text("""INSERT INTO market_snapshots (snapshot_id, tick, source, payload_json, fetched_ms)
-                              VALUES (:id, :t, 'macro', :p, :ms)"""),
-                      {"id": db.new_id("MS", at), "t": tick, "p": db.dumps_json(body), "ms": at})
+                              VALUES (:id, :t, :source, :p, :ms)"""),
+                      {"id": db.new_id("MS", at), "source": source, "t": tick, "p": db.dumps_json(body), "ms": at})
         return 1
 
     # ---- compact snapshot trigger (research/13 section 4.2 step 3) -----------------

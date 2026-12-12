@@ -2,287 +2,138 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mission Control</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090c12">
+<title>RocketX · Mission Control</title>
 <style>
-:root{--bg:#0a0d24;--panel:#141a3a;--line:#262d58;--ink:#eef0fa;--soft:#a9aecb;--ok:#2bb673;--bad:#ff4f45;--warn:#f5b83d;--blue:#4c7dff}
-*{box-sizing:border-box;min-width:0}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,-apple-system,sans-serif}
-header{position:sticky;top:0;z-index:2;background:#0b1033;border-bottom:1px solid var(--line);padding:10px max(3vw,12px);display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
-header b{font-size:18px;margin-right:6px}
-main{padding:14px max(3vw,12px);display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));max-width:1400px;margin:0 auto}
-section{background:var(--panel);border-radius:12px;padding:14px}
-h2{font-size:15px;margin:0 0 10px;color:#fff}
-.wide{grid-column:1/-1}
-.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:600;background:var(--line)}
-.ok{background:#1d4d36;color:#8ff0bf}.bad{background:#5a1e1e;color:#ffb0aa}.warn{background:#4d3b12;color:#ffd98a}
-.kv{color:var(--soft);font-size:13px}.kv span{color:var(--ink);font-variant-numeric:tabular-nums}
-.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:14px}
-.row:last-child{border-bottom:0}
-.steps{display:flex;gap:3px;margin:6px 0 2px}.steps i{flex:1;height:8px;border-radius:3px;background:var(--line)}
-.steps i.d{background:var(--ok)}.steps i.c{background:var(--blue)}.steps i.f{background:var(--bad)}
-.m{padding:8px 0;border-bottom:1px solid var(--line)}.m:last-child{border-bottom:0}
-.sub{color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
-.big{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
-.dots{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}.dots i{width:16px;height:16px;border-radius:50%;background:var(--line)}.dots i.y{background:var(--ok)}
-.bar{height:10px;background:var(--line);border-radius:5px;position:relative;margin:6px 0}
-.bar i{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--blue) 60%,transparent);border-radius:5px}
-.bar b{position:absolute;top:-3px;width:4px;height:16px;border-radius:2px;background:#fff}
-.empty{color:var(--soft);font-size:14px}
-#err{display:none}
-.stale{opacity:.45}
-.spark{width:100%;height:70px;display:block;margin-top:6px}
-.delta{font-size:15px;font-weight:600}.up{color:#8ff0bf}.down{color:#ffb0aa}
-.money-amber{color:#ffd98a}.money-red{color:#ffb0aa}
+<!-- mission_control.css -->
 </style>
 </head>
 <body>
 <header>
-<b>Mission Control</b>
-<span id="health" class="pill">loading…</span>
-<span class="kv">tick <span id="tick">–</span></span>
-<span class="kv">seq <span id="seq">–</span></span>
-<span class="kv">packet age <span id="age">–</span></span>
-<span class="kv">lease <span id="lease">–</span></span>
-<span class="kv">NEV <span id="nev">–</span></span>
-<span id="halt" class="pill bad" style="display:none">HALTED</span>
-<span id="err" class="pill bad">status unreachable</span>
+  <div class="brand">
+    <svg viewBox="0 0 44 40" width="44" height="40" aria-hidden="true">
+      <path d="M3 35 19 6q3-6 6 0l7 13-7 4-3-7-8 14Z" fill="#f4f7ff"/>
+      <path d="m26 27 7-5 7 13H30Z" fill="#f4f7ff"/>
+      <path d="M1 36Q21 20 44 12 27 25 1 36" fill="#609eff"/>
+    </svg>
+    <strong>Rocket<span>X</span></strong>
+  </div>
+  <h1>Mission Control</h1>
+  <button id="connection" class="badge" data-detail="stream" aria-label="Stream health and lease details">
+    <i></i><span id="health" role="status">Connecting</span>
+  </button>
+  <div class="top-data">
+    <span><i data-icon="pulse"></i>Tick <b id="tick">—</b></span>
+    <span><i data-icon="signal"></i>Packet <b id="age">—</b></span>
+    <span class="clock"><i data-icon="clock"></i><b id="clock">--:--:--</b> UTC</span>
+  </div>
+  <button id="fullscreen" class="icon-box" aria-label="Enter full screen" title="Enter full screen" data-icon="expand"></button>
 </header>
 <main>
-<section id="p-nev"><h2>NEV</h2><div id="nevp"></div></section>
-<section id="p-cash"><h2>Cash position</h2><div id="cash"></div></section>
-<section id="p-rev"><h2>Revenue</h2><div id="rev"></div></section>
-<section class="wide"><h2>Missions</h2><div id="missions"></div></section>
-<section><h2>Qualification + calibration</h2><div id="qual"></div></section>
-<section><h2>Swarm + canaries</h2><div id="swarm"></div></section>
-<section><h2>Policy</h2><div id="policy"></div></section>
-<section><h2>GO / NO-GO</h2><div id="gopoll"></div></section>
-<section class="wide"><h2>Test stands + approvals</h2><div id="ops"></div></section>
-<section class="wide"><h2>Desk + compute opportunities</h2><div id="desk"></div></section>
-<section class="wide"><h2>Decision trace (forecast → batch → receipt)</h2><div id="trace"></div></section>
-<section class="wide"><h2>Called Shots</h2><div id="shots"></div></section>
-<section><h2>Recovery</h2><div id="chaos"></div></section>
-<section><h2>Narrator</h2><div id="narr"></div></section>
+  <section id="fleet" aria-label="Fleet overview">
+    <h2><button data-detail="fleet"><i data-icon="satellite"></i>Fleet overview<i data-icon="out"></i></button></h2>
+    <div class="fleet-reading">
+      <div id="fleet-count" class="value">—</div>
+      <div class="dim">Assets online</div>
+      <span id="faults"></span>
+    </div>
+    <div class="fleet-stats">
+      <div><span><i data-icon="heart"></i>Avg. health</span><b id="avg-health">—</b></div>
+      <div><span><i data-icon="fuel"></i>Fuel</span><b id="fuel">—</b></div>
+      <div><span><i data-icon="battery"></i>Battery</span><b id="battery">—</b></div>
+    </div>
+  </section>
+  <section id="value-panel" aria-label="Value history">
+    <h2><button data-detail="value"><i data-icon="trend"></i>Net economic value<i data-icon="out"></i></button></h2>
+    <div class="value" id="nev">—</div>
+    <div id="delta" class="dim">Waiting for samples</div>
+    <div id="chart" role="img" aria-label="NEV and cash in simulated dollars by tick">
+      <svg id="plot" aria-hidden="true"></svg>
+      <div id="tooltip" hidden></div>
+    </div>
+    <div class="chart-foot">
+      <div class="legend"><span>NEV</span><span>Cash</span></div>
+      <div id="range" class="segments" aria-label="History in ticks">
+        <button data-range="30" aria-pressed="false" title="Last 30 ticks">30t</button>
+        <button data-range="100" aria-pressed="false" title="Last 100 ticks">100t</button>
+        <button data-range="300" aria-pressed="true" title="Last 300 ticks">300t</button>
+      </div>
+    </div>
+  </section>
+  <section id="finance" aria-label="Financials">
+    <h2><button data-detail="cash"><i data-icon="wallet"></i>Financials<i data-icon="out"></i></button></h2>
+    <div class="value" id="free">—</div>
+    <div id="free-label" class="dim">Free cash</div>
+    <div class="ledger">
+      <button data-detail="cash">Cash balance<b id="cash">—</b><i data-icon="right"></i></button>
+      <button data-detail="revenue">Revenue / tick<b id="rev">—</b><i data-icon="right"></i></button>
+      <button data-detail="cash">Runway<b id="runway">—</b><i data-icon="right"></i></button>
+      <button data-detail="desk" id="desk">Market desk<b id="orders">—</b><i data-icon="right"></i></button>
+    </div>
+  </section>
+
+  <nav id="views" class="segments" aria-label="Console panel">
+    <button data-view="operations" aria-pressed="true">Operations</button>
+    <button data-view="activity" aria-pressed="false">Activity</button>
+    <button data-view="systems" aria-pressed="false">Systems</button>
+  </nav>
+  <section id="operations" class="lower selected" aria-label="Operations">
+    <div class="heading">
+      <h2><i data-icon="rocket"></i>Operations</h2><span id="active"></span>
+      <div class="pager" id="ops-pages"></div>
+    </div>
+    <nav id="tabs" aria-label="Operational records">
+      <button data-list="missions" aria-pressed="true">Missions</button>
+      <button data-list="stands" aria-pressed="false">Test stands</button>
+      <button data-list="trace" id="trace" aria-pressed="false">Trace</button>
+      <button data-list="approvals" aria-pressed="false">Approvals<span id="pending"></span></button>
+    </nav>
+    <div id="records" class="list"></div>
+  </section>
+  <section id="activity" class="lower" aria-label="Activity">
+    <div class="heading">
+      <h2><i data-icon="pulse"></i>Activity feed</h2>
+      <div class="pager" id="activity-pages"></div>
+    </div>
+    <div id="events" class="list"></div>
+  </section>
+  <section id="systems" class="lower" aria-label="System status">
+    <div class="heading"><h2><i data-icon="grid"></i>System status</h2></div>
+    <div id="checks"></div>
+  </section>
 </main>
+<footer>
+  <button data-detail="stream" id="stream"><i data-icon="radio"></i><span>Sequence <b id="seq">—</b></span>
+    <span>Lease <b id="lease">—</b></span></button>
+  <button data-detail="swarm" class="cost"><i data-icon="cpu"></i>Agent spend <b id="cost">—</b></button>
+  <button id="sync" data-detail="stream"></button>
+  <button id="refresh" title="Refresh all feeds" aria-label="Refresh all feeds" data-icon="refresh"></button>
+</footer>
+
+<dialog id="inspector" aria-labelledby="title">
+  <div class="heading">
+    <h2 id="title"></h2>
+    <button id="close" class="icon-box" aria-label="Close details" data-icon="close"></button>
+  </div>
+  <div id="options">
+    <select id="topic" aria-label="Detail category"></select>
+    <div id="record-select">
+      <button id="previous-record" class="icon-box" aria-label="Previous record" data-icon="left"></button>
+      <select id="item" aria-label="Select record"></select>
+      <button id="next-record" class="icon-box" aria-label="Next record" data-icon="right"></button>
+    </div>
+  </div>
+  <div id="detail-rows"></div>
+  <div class="dialog-foot">
+    <span id="source"></span>
+    <div class="pager" id="detail-pages"></div>
+  </div>
+</dialog>
 <script>
-{
-  let lastTick = null;
-  const STEPS = {
-    launch_mission: ['PLANNED','BUILT','FUELED','UPLOADED','PROGRAM_BOUND','AWAITING_WEATHER','LAUNCHED','IN_TRANSIT','ARRIVED','DEPLOYED','OPERATING'],
-    qualify_program: ['DRAFT','LINT_OK','TWIN_OK','SWEEP_OK','REVIEW_OK','HITL_OK','CALIBRATION_PENDING','RELEASED']
-  };
-  const FAIL = new Set(['FAILED','REJECTED','PARKED','LOST','DEFAULTED']);
-  const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-  const $ = id => document.getElementById(id);
-  const money = n => '$' + Math.round(n).toLocaleString('en-US');
-  const row = (a, b) => '<div class="row"><span>' + a + '</span><span>' + b + '</span></div>';
-  const pill = (txt, cls) => '<span class="pill ' + cls + '">' + esc(txt) + '</span>';
-  const empty = t => '<div class="empty">' + esc(t) + '</div>';
-  const set = (id, html) => { $(id).innerHTML = html; };
-
-  const stepper = m => {
-    const steps = STEPS[m.workflow];
-    if (!steps) return '';
-    const failed = FAIL.has(m.state), done = m.state === 'COMPLETE';
-    const at = done ? steps.length : steps.indexOf(m.state);
-    return '<div class="steps">' + steps.map((_, i) =>
-      '<i class="' + (failed && i === Math.max(at, 0) ? 'f' : i < at || done ? 'd' : i === at ? 'c' : '') + '"></i>').join('') + '</div>';
-  };
-
-  const render = s => {
-    lastTick = s.last_tick;
-    $('health').textContent = s.healthy ? 'healthy' : 'not healthy';
-    $('health').className = 'pill ' + (s.healthy ? 'ok' : 'bad');
-    $('tick').textContent = s.last_tick;
-    $('seq').textContent = s.stream_epoch + ':' + s.last_seq;
-    $('age').textContent = s.last_packet_age_s < 0 ? 'no packets' : s.last_packet_age_s.toFixed(1) + ' s';
-    $('lease').textContent = s.lease.holder ? s.lease.holder + ' #' + s.lease.fencing_token + ' (' + s.lease.expires_in_s.toFixed(0) + ' s)' : 'none';
-    $('nev').textContent = s.nev.series.length ? money(s.nev.nev_usd) : '–';
-    $('halt').style.display = s.policy.halt ? 'inline-block' : 'none';
-
-    set('missions', s.missions.length ? s.missions.map(m =>
-      '<div class="m"><div class="row" style="border:0;padding:0"><b>' + esc(m.mission_id) + '</b><span>' +
-      pill(m.state, FAIL.has(m.state) ? 'bad' : 'ok') + '</span></div>' + stepper(m) +
-      '<div class="sub">' + esc(m.workflow) + ' · since tick ' + esc(m.state_since_tick) +
-      (m.last_evidence_ref ? ' · ' + esc(m.last_evidence_ref) : '') + '</div></div>').join('') : empty('No missions yet.'));
-
-    const cal = s.calibration;
-    set('qual', (s.qualification.length ? s.qualification.slice(0, 8).map(q =>
-      row(esc(q.gate) + ' <span class="sub">' + esc(q.program_hash.slice(0, 8)) + ' · ' + esc(q.qual_id) + '</span>',
-          pill(q.passed ? 'pass' : 'fail', q.passed ? 'ok' : 'bad'))).join('') : empty('No qualification runs yet.')) +
-      row('Calibration ' + esc(cal.calibration_id || ''), cal.verdict ? pill(cal.verdict, cal.verdict === 'locked' || cal.verdict === 'within_tolerance' ? 'ok' : 'warn') : '–') +
-      (cal.violations.length ? '<div class="sub">violations: ' + cal.violations.map(esc).join(', ') + '</div>' : ''));
-
-    const w = s.swarm, cn = s.canaries;
-    const roles = Object.entries(w.tasks_by_role);
-    set('swarm', '<div class="big">' + cn.types_caught + '/' + cn.types_total + '</div><div class="sub">canary types caught</div>' +
-      '<div class="dots">' + Array.from({length: cn.types_total}, (_, i) => '<i class="' + (i < cn.types_caught ? 'y' : '') + '"></i>').join('') + '</div>' +
-      (roles.length ? roles.map(([r, c]) => row(esc(r), c.done + ' done' + (c.failed ? ' · ' + c.failed + ' failed' : '') + (c.refused ? ' · ' + c.refused + ' refused' : ''))).join('') : '') +
-      row('in flight / peak', w.in_flight + ' / ' + w.peak_concurrency) +
-      row('spend (last hour / total)', money(w.usd_last_hour) + ' / ' + money(w.usd_total)) +
-      row('reviewer approval', w.reviewer_approval_rate == null ? '–' : Math.round(w.reviewer_approval_rate * 100) + '%'));
-
-    const p = s.policy;
-    set('policy', row('violations executed', pill(p.violations_executed, p.violations_executed ? 'bad' : 'ok')) +
-      row('violations blocked', p.violations_attempted) + row('pending approvals', p.pending_approvals) +
-      row('tier 2', s.tier.tier2_unlocked ? pill('unlocked', 'warn') : 'locked'));
-
-    const g = s.go_poll, gl = g.latest;
-    set('gopoll', (gl ? row('<b>' + esc(gl.poll_id) + '</b> ' + esc(gl.mission_id) + ' @' + esc(gl.tick),
-        pill(gl.decision.replace('_', '-').toUpperCase(), gl.decision === 'go' ? 'ok' : gl.decision === 'hold' ? 'warn' : 'bad')) +
-        gl.votes.map(v => row(esc(v.station) + (v.ref ? ' <span class="sub">' + esc(v.ref) + '</span>' : ''), pill(v.vote, v.vote === 'go' ? 'ok' : 'bad'))).join('') +
-        (gl.prediction_ids.length ? '<div class="sub">shots: ' + gl.prediction_ids.map(esc).join(', ') + '</div>' : '')
-      : empty('No GO polls yet.')) +
-      row('polls · go · no-go · hold', g.polls + ' · ' + g.go + ' · ' + g.no_go + ' · ' + g.hold) +
-      row('failures after GO', g.failures_after_go));
-
-    const cs = s.called_shots;
-    set('shots', row('registered · graded · hits · misses · void · open',
-        cs.registered + ' · ' + cs.graded + ' · ' + cs.hits + ' · ' + cs.misses + ' · ' + cs.void + ' · ' + cs.open) +
-      row('hit rate', cs.hit_rate == null ? '–' : Math.round(cs.hit_rate * 100) + '%') +
-      (cs.latest.length ? cs.latest.map(x => {
-        const span = (x.hi - x.lo) || 1, pad = span * 0.25, lo = x.lo - pad, w = span + 2 * pad;
-        const pos = v => Math.min(100, Math.max(0, (v - lo) / w * 100));
-        return '<div class="m"><div class="row" style="border:0;padding:0"><span><b>' + esc(x.prediction_id) + '</b> ' + esc(x.kind) + ' · ' + esc(x.metric) + '</span>' +
-          pill(x.status, x.status === 'hit' ? 'ok' : x.status === 'miss' ? 'bad' : x.status === 'open' ? '' : 'warn') + '</div>' +
-          '<div class="bar"><i style="left:' + pos(x.lo) + '%;right:' + (100 - pos(x.hi)) + '%"></i>' +
-          (x.observed != null ? '<b style="left:calc(' + pos(x.observed) + '% - 2px)"></b>' : '') + '</div>' +
-          '<div class="sub">range ' + esc(x.lo) + '–' + esc(x.hi) + (x.observed != null ? ' · observed ' + esc(x.observed) : '') +
-          ' · made @' + esc(x.made_tick) + ' · ' + esc(x.basis_ref) + (x.observed_ref ? ' → ' + esc(x.observed_ref) : '') + '</div></div>';
-      }).join('') : empty('No predictions registered yet.')));
-
-    const k = s.chaos.last;
-    set('chaos', k ? row('<b>' + esc(k.drill_id) + '</b> kill ' + esc(k.target), k.verdict ? pill(k.verdict, k.verdict === 'pass' ? 'ok' : 'bad') : pill('running', 'warn')) +
-        row('recovery time', k.downtime_ms == null ? '–' : (k.downtime_ms / 1000).toFixed(1) + ' s') +
-        row('fencing token', (k.fencing_before ?? '–') + ' → ' + (k.fencing_after ?? '–')) +
-        row('duplicate actions', pill(k.duplicate_actions ?? '–', k.duplicate_actions ? 'bad' : 'ok')) +
-        row('unrecovered packet gaps', k.unrecovered_gaps ?? '–') + row('drills run', s.chaos.drills)
-      : empty('No restart drills yet.'));
-
-    set('narr', s.narrator.length ? s.narrator.slice(0, 8).map(n =>
-      row(esc(n.caption), '<span class="sub">@' + esc(n.tick) + '</span>')).join('') : empty('Nothing narrated yet.'));
-  };
-
-  const poll = async () => {
-    try {
-      const r = await fetch('status', {cache: 'no-store'});
-      if (!r.ok) throw new Error(r.status);
-      render(await r.json());
-      $('err').style.display = 'none';
-    } catch (e) {
-      $('err').style.display = 'inline-block';
-    }
-  };
-  poll();
-  setInterval(poll, 2000);
-
-  const spark = (pts, cls) => {
-    if (pts.length < 2) return '';
-    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
-    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-    const X = x => ((x - x0) / ((x1 - x0) || 1) * 300).toFixed(1), Y = y => (66 - (y - y0) / ((y1 - y0) || 1) * 62).toFixed(1);
-    return '<polyline fill="none" stroke="' + cls + '" stroke-width="2" points="' + pts.map(p => X(p[0]) + ',' + Y(p[1])).join(' ') + '"/>';
-  };
-  const renderEconomy = e => {
-    const m = e.money, stale = lastTick != null && e.tick != null && lastTick - e.tick > 10;
-    for (const id of ['p-nev', 'p-cash', 'p-rev']) $(id).classList.toggle('stale', stale || e.tick == null);
-    const ch = m.nev_change_usd;
-    set('nevp', e.tick == null || m.nev_usd == null ? empty('NEV not available yet.') :
-      '<div class="big">' + money(m.nev_usd) + '</div>' +
-      (ch != null ? '<div class="delta ' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '+' : '−') + money(Math.abs(ch)) +
-        (m.nev_change_pct != null ? ' (' + m.nev_change_pct.toFixed(1) + '%)' : '') + ' since start</div>' : '') +
-      '<svg class="spark" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="NEV and cash over time">' +
-      spark(e.series.nev, '#4c7dff') + spark(e.series.cash, '#a9aecb') + '</svg>' +
-      '<div class="sub">blue NEV · grey cash · as of tick ' + esc(e.tick) + '</div>');
-    const free = m.free_cash_usd, run = m.runway_ticks_to_reserve;
-    const fcls = free < 0 ? 'money-red' : '', rcls = run != null && run < 600 ? 'money-amber' : '';
-    set('cash', e.tick == null || m.cash_usd == null ? empty('No cash data yet.') :
-      row('cash', money(m.cash_usd)) + row('debt', money(m.debt_usd)) + row('reserve floor', money(m.reserve_floor_usd)) +
-      row('committed to missions', money(m.committed_missions_usd)) +
-      row('escrow (orders + RFP bonds)', money(m.escrow_orders_usd + m.escrow_rfp_bonds_usd)) +
-      row('<b>free cash</b>', '<b class="' + fcls + '">' + (free < 0 ? '−' : '') + money(Math.abs(free)) + '</b>') +
-      row('net burn / tick', m.net_burn_per_tick_usd == null ? '–' : money(m.net_burn_per_tick_usd)) +
-      row('runway to reserve', '<span class="' + rcls + '">' + (run == null ? '–' : run + ' ticks') + '</span>'));
-    const lanes = Object.entries(e.revenue.per_tick_by_lane), avg = e.revenue.avg_30_ticks_by_lane;
-    set('rev', '<div class="big">' + money(e.revenue.cum_usd) + '</div><div class="sub">cumulative revenue</div>' +
-      (lanes.length ? lanes.map(([k, v]) => row(esc(k), money(v) + '/tick <span class="sub">30-tick avg ' + money(avg[k] || 0) + '</span>')).join('')
-        : empty('No revenue yet. It starts when the first satellite is operating.')) +
-      row('LLM spend (real $)', money(e.real_usd.llm_last_hour_usd) + ' last hour / ' + money(e.real_usd.llm_total_usd)));
-  };
-  const renderDesk = e => {
-    const usd = v => v == null ? '–' : money(v);
-    // S4 handoff: measured P&L vs unavailable P&L; only eligible options are executable candidates
-    const d = e.desk || {};
-    const pnl = d.pnl_usd == null ? pill('P&L unavailable', 'warn')
-      : '<b class="' + (d.pnl_usd < 0 ? 'money-red' : '') + '">' + (d.pnl_usd < 0 ? '−' : '') + money(Math.abs(d.pnl_usd)) + '</b> ' + pill('measured', 'ok');
-    const opts = e.compute_opportunities || [];
-    const show = o => row('<b>' + esc(o.destination_node) + '</b> <span class="sub">' + esc(o.kit_blueprint_id) +
-        (o.as_of_tick == null ? '' : ' @' + esc(o.as_of_tick)) + '</span>',
-      usd(o.cost_usd) + ' · ' + (o.expected_revenue_per_tick_usd == null ? '– /tick' : money(o.expected_revenue_per_tick_usd) + '/tick') +
-      ' · payback ' + (o.payback_ticks == null ? '–' : esc(Math.round(o.payback_ticks)) + ' ticks') +
-      ' <span class="sub">cost basis ' + esc(o.launch_cost_source) + '</span>');
-    const ready = opts.filter(o => o.eligible === true), held = opts.filter(o => o.eligible !== true);
-    set('desk', row('desk exposure', usd(d.exposure_usd)) + row('desk P&amp;L', pnl) +
-      row('open orders / fills', esc(d.open_orders ?? 0) + ' / ' + esc(d.fills ?? 0)) +
-      '<h2>Executable candidates</h2>' + (ready.length ? ready.map(show).join('') : empty('None eligible.')) +
-      (held.length ? '<h2>On hold</h2>' + held.map(o => show(o) +
-        '<div class="sub">' + (o.hold_reasons || []).map(esc).join(' · ') + '</div>').join('') : ''));
-  };
-  const pollEconomy = async () => {
-    try {
-      const r = await fetch('economy', {cache: 'no-store'});
-      if (r.ok) { const e = await r.json(); renderEconomy(e); renderDesk(e); }
-    } catch (e) {}
-  };
-  pollEconomy();
-  setInterval(pollEconomy, 1000);
-}
-{
-  // /ops: S1's stand runs, pending approvals and qualification missions (read-only)
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  const pill = (t, cls) => '<span class="pill ' + cls + '">' + esc(t) + '</span>';
-  const row = (k, v) => '<div class="row"><span>' + k + '</span><span>' + v + '</span></div>';
-  const money = v => v == null ? '–' : '$' + Math.round(v).toLocaleString('en-US');
-  const render = o => {
-    const verdict = s => s.passed === true ? pill('pass', 'ok') : s.passed === false ? pill('fail', 'bad')
-      : pill(s.status, s.status === 'submitted' ? 'warn' : 'bad');
-    const stands = o.stands.map(s => row('<b>' + esc(s.stand_run_id) + '</b> ' + esc(s.scenario || s.label || s.kind) +
-        ' <span class="sub">' + esc(s.mission_id) + ' @' + esc(s.created_tick) + '</span>',
-      (s.outcome ? esc(s.outcome) + ' ' : '') + (s.min_health == null ? '' : 'health ' + s.min_health.toFixed(2) + ' ') +
-      money(s.cost_usd) + ' ' + verdict(s) +
-      (s.fields_recognised === false ? ' ' + pill('unknown fields: ' + s.response_keys.join(', '), 'bad') : ''))).join('');
-    const qual = o.qualify.map(q => row('<b>' + esc(q.mission_id) + '</b> <span class="sub">' + esc(q.program).slice(0, 24) + '…</span>',
-      pill(q.state, q.state === 'RELEASED' ? 'ok' : q.state === 'REJECTED' ? 'bad' : 'warn') +
-      (q.evidence_ref ? ' <span class="sub">' + esc(q.evidence_ref) + '</span>' : ''))).join('');
-    const appr = o.approvals.map(a => row('<b>' + esc(a.approval_id) + '</b> ' + esc(a.summary) + ' <span class="sub">by tick ' + esc(a.deadline_tick) + '</span>',
-      '<code>' + esc(a.command) + '</code>')).join('');
-    document.getElementById('ops').innerHTML =
-      row('stand spend (total)', money(o.stand_spend_usd)) +
-      (qual || '<div class="sub">No qualification missions yet.</div>') +
-      (stands || '<div class="sub">No test-stand runs yet.</div>') +
-      (appr ? '<h2>Waiting for a human</h2>' + appr : '');
-  };
-  const renderTrace = o => {
-    const fc = f => f == null ? '<span class="sub">no forecast (human or reflex)</span>' :
-      '<span class="sub">forecast ' + Object.entries(f).filter(([k, v]) => typeof v === 'number').slice(0, 2)
-        .map(([k, v]) => esc(k) + ' ' + esc(Math.round(v).toLocaleString('en-US'))).join(', ') + '</span>';
-    document.getElementById('trace').innerHTML = o.trace.length ? o.trace.map(t =>
-      row((t.directive_id ? '<b>' + esc(t.directive_id) + '</b> ' + fc(t.forecast) + ' → ' : fc(null) + ' → ') +
-          esc(t.mission_id || '–') + ' → <b>' + esc(t.batch_id) + '</b> <span class="sub">' + esc(t.actions.join(', ')) + '</span>',
-        pill(t.status, t.status === 'confirmed' ? 'ok' : ['blocked', 'rejected', 'failed', 'partial'].includes(t.status) ? 'bad' : 'warn') +
-        ' ' + esc(t.receipts_ok) + '/' + esc(t.receipts_total) + ' ok' +
-        (t.receipt_ref ? ' <span class="sub">' + esc(t.receipt_ref) + '</span>' : ''))).join('')
-      : '<div class="sub">No batches yet. Every spend appears here from its forecast to its receipt.</div>';
-  };
-  const pollOps = async () => {
-    try {
-      const r = await fetch('ops', {cache: 'no-store'});
-      if (r.ok) { const o = await r.json(); render(o); renderTrace(o); }
-    } catch (e) {}
-  };
-  pollOps();
-  setInterval(pollOps, 2000);
-}
+'use strict';
+<!-- details.js -->
+<!-- mission_control.js -->
 </script>
 </body>
 </html>

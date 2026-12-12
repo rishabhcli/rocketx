@@ -83,12 +83,15 @@ def _strategist(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dic
                                           ORDER BY CASE WHEN status = 'released' THEN 0 ELSE 1 END, created_ms DESC
                                           LIMIT 3"""))] or ["none"]
     out.append("## payback table, latest computation (D-S5)")
-    out += [f"metric:payback:{r.option_key} lane {r.lane} capex {_num(r.capex_usd)} revenue_per_tick "
-            f"{_num(r.revenue_per_tick_usd)} payback_ticks {_num(r.payback_ticks)}"
-            for r in conn.execute(text("""SELECT lane, option_key, capex_usd, revenue_per_tick_usd, payback_ticks
-                                          FROM payback_rows WHERE tick = (SELECT max(tick) FROM payback_rows)
-                                          ORDER BY CASE WHEN payback_ticks IS NULL THEN 1 ELSE 0 END, payback_ticks
-                                          LIMIT 12"""))] or ["none yet"]
+    from ground_segment.pricer import store
+    from ground_segment.pricer.priorities import recommend
+    forecasts = store.current_paybacks(conn, tick, int(db.policy_param(conn, "stale_data_ticks") or 10))
+    out += [f"metric:payback:{r['option_key']} lane {r['lane']} capex {_num(r['capex_usd'])} revenue_per_tick "
+            f"{_num(r['revenue_per_tick_usd'])} payback_ticks {_num(r['payback_ticks'])} macro@{r['market_tick']}"
+            for r in forecasts[:12]] or ["no current market-backed scenarios"]
+    out.append("Planning scenarios only. Use available cash. Credit and speculative buys are disabled. "
+               "Power requires verified delivered MWh. At 2.5 seconds per tick, one minute is 24 ticks.")
+    out += [f"{r['action']}. {r['why']}" for r in recommend(conn)]
     out.append("## policy params (D-S6)")
     out += [f"{p.param_name} {_num(p.param_value)} [{_num(p.min_value)}, {_num(p.max_value)}] set_by {p.set_by}"
             for p in conn.execute(text("SELECT param_name, param_value, min_value, max_value, set_by "
@@ -242,19 +245,112 @@ def _engineer_calibration(conn: Connection, tick: int, epoch: int, at_ms: int, i
     return out
 
 
+def _strategist_ruling(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    extra = set(inputs.get("extra_context") or [])
+    sref = str(inputs.get("subject_ref") or "")
+    out = [f"## subject ({sref or 'unknown'})"]
+    if sref.startswith(("patch:", "site_patch:")):
+        kind, pid = sref.split(":", 1)
+        tbl = "patches" if kind == "patch" else "site_patches"
+        p = conn.execute(text(f"SELECT patch_id, base_program_hash, new_program_hash, fix_round, status, hypothesis "
+                              f"FROM {tbl} WHERE patch_id = :p"), {"p": pid}).first()
+        if p:
+            out.append(f"{sref} status {p.status} round {p.fix_round} base {p.base_program_hash} "
+                       f"new {p.new_program_hash or 'none'} hypothesis: {p.hypothesis}")
+        out.append("## review rounds")
+        revs = conn.execute(text("""SELECT review_id, decision, rules_verdict, evidence_verdict, findings_json
+                                      FROM reviews WHERE subject_kind = :k AND subject_id = :id AND canary = 0
+                                      ORDER BY created_ms"""), {"k": kind, "id": pid}).all()
+        out += [f"{r.review_id} {r.decision} rules={r.rules_verdict} evidence={r.evidence_verdict} "
+                f"findings={r.findings_json}" for r in revs] or ["none"]
+        if "all_round_transcript_summaries" in extra and p:
+            ts = conn.execute(text(f"SELECT t.task_id, t.fix_round, t.status, t.cost_usd FROM {tbl} x "
+                                   "JOIN agent_tasks t ON t.task_id = x.task_id "
+                                   "WHERE x.base_program_hash = :b ORDER BY t.created_ms"),
+                              {"b": p.base_program_hash}).all()
+            out += ["## round task summaries"] + [
+                f"{r.task_id} round {r.fix_round} status {r.status} cost ${float(r.cost_usd or 0):.2f}" for r in ts]
+    out.append("## last released programs")
+    out += [f"{r.mode} {r.program_hash} {r.name}" for r in conn.execute(text(
+        "SELECT mode, program_hash, name FROM programs WHERE status = 'released' ORDER BY created_ms DESC LIMIT 4"))] or ["none"]
+    out.append("## payback table")
+    limit = 30 if "payback_rows_all" in extra else 12
+    rows = conn.execute(text("""SELECT lane, option_key, capex_usd, revenue_per_tick_usd, payback_ticks
+                                FROM payback_rows WHERE tick = (SELECT max(tick) FROM payback_rows)
+                                ORDER BY CASE WHEN payback_ticks IS NULL THEN 1 ELSE 0 END, payback_ticks
+                                LIMIT :lim"""), {"lim": limit}).all()
+    out += [f"metric:payback:{r.option_key} lane {r.lane} capex {_num(r.capex_usd)} revenue_per_tick "
+            f"{_num(r.revenue_per_tick_usd)} payback_ticks {_num(r.payback_ticks)}" for r in rows] or ["none"]
+    out += _lessons(conn, "strategist", at_ms)
+    return out
+
+
+def _engineer_site(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    extra = set(inputs.get("extra_context") or [])
+    asm = inputs.get("assembly_id") or ""
+    out = [f"## asset window (D-E1)"]
+    if asm:
+        span = 120 if "asset_history_120" in extra else 60
+        rows = conn.execute(text("""SELECT tick, link_tier, shape, health, health_bucket, battery_kwh, power_ratio,
+                                    bus_temp_k, has_fault FROM assembly_telemetry
+                                    WHERE assembly_id = :a AND tick >= :since ORDER BY tick"""),
+                            {"a": asm, "since": tick - span}).all()
+        kept = [r for i, r in enumerate(rows) if i % 5 == 0 or r.has_fault or i == len(rows) - 1]
+        out += [f"T{r.tick} {r.link_tier}/{r.shape} health {_num(r.health)} ({r.health_bucket or 'n/a'}) "
+                f"batt {_num(r.battery_kwh)} pwr {_num(r.power_ratio)} bus_temp {_num(r.bus_temp_k)} fault {r.has_fault}"
+                for r in kept] or ["none"]
+        out.append("## fault events (D-E2)")
+        ev_lim = 50 if "fault_events_all" in extra else 10
+        evs = conn.execute(text("""SELECT tick, severity, category, message FROM events
+                                   WHERE tick >= :since AND message LIKE :pat ORDER BY tick DESC LIMIT :lim"""),
+                           {"since": tick - 120, "pat": f"%{asm}%", "lim": ev_lim}).all()
+        out += [f"T{e.tick} {e.severity} {e.category}: {e.message}" for e in evs] or ["none"]
+    else:
+        out.append("none (qualification failure task)")
+    ph = inputs.get("program_hash")
+    if ph:
+        prog = conn.execute(text("SELECT program_hash, name, status, params_json, envelope_json, source_text "
+                                 "FROM programs WHERE program_hash = :h"), {"h": ph}).first()
+    else:
+        prog = conn.execute(text("SELECT program_hash, name, status, params_json, envelope_json, source_text "
+                                 "FROM programs WHERE mode = 'site' AND status IN ('released', 'qualifying') "
+                                 "ORDER BY CASE WHEN status = 'released' THEN 0 ELSE 1 END, created_ms DESC LIMIT 1")).first()
+    out.append("## site program in force (D-E3)")
+    if prog is None:
+        out.append("none found")
+        return out
+    out.append(f"{prog.program_hash} {prog.status} {prog.name}")
+    out.append(f"params {prog.params_json}")
+    out.append(f"envelope {prog.envelope_json}")
+    if inputs.get("allow_source_edit") == "true" and "program_source" in extra:
+        out += ["## program source", prog.source_text]
+    out.append("## autonomy-stand results (D-E4)")
+    q_lim = 50 if "stand_results_all" in extra else 7
+    qs = conn.execute(text("""SELECT qual_id, scenario, passed, metrics_json FROM qual_results
+                              WHERE program_hash = :h AND mode = 'site' ORDER BY created_ms DESC LIMIT :lim"""),
+                      {"h": prog.program_hash, "lim": q_lim}).all()
+    out += [f"qual:{q.qual_id} scenario {q.scenario or '-'} passed {q.passed} metrics {q.metrics_json}" for q in qs] or ["none"]
+    out += _lessons(conn, "engineer.site", at_ms)
+    return out
+
+
 def _reviewer(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
     """Assembled from the subject and its cited refs only: never the author's transcript or concerns."""
     kind, sid = inputs.get("subject_kind"), inputs.get("subject_id")
     out: list[str] = []
-    if kind == "patch":
-        p = conn.execute(text("""SELECT patch_id, task_id, base_program_hash, new_program_hash, params_json, hypothesis,
-                                 expected_effect, red_run_id, green_run_id, green_claims_json, fix_round
-                                 FROM patches WHERE patch_id = :p"""), {"p": sid}).first()
+    if kind in ("patch", "site_patch"):
+        tbl = "patches" if kind == "patch" else "site_patches"
+        extra_col = "expected_effect" if kind == "patch" else "change_kind, scenarios_json"
+        p = conn.execute(text(f"""SELECT patch_id, task_id, base_program_hash, new_program_hash, params_json, hypothesis,
+                                  {extra_col}, red_run_id, green_run_id, green_claims_json, fix_round
+                                  FROM {tbl} WHERE patch_id = :p"""), {"p": sid}).first()
         if p is None:
-            return [f"## subject patch (D-R1)", f"{sid} not found"]
-        out += ["## subject patch (D-R1)",
+            return [f"## subject {kind} (D-R1)", f"{sid} not found"]
+        detail = (f"expected_effect: {p.expected_effect}" if kind == "patch"
+                  else f"change_kind: {p.change_kind} · scenarios {p.scenarios_json}")
+        out += [f"## subject {kind} (D-R1)",
                 f"{p.patch_id} round {p.fix_round} base {p.base_program_hash} new {p.new_program_hash or 'pending'}",
-                f"hypothesis: {p.hypothesis}", f"expected_effect: {p.expected_effect}",
+                f"hypothesis: {p.hypothesis}", detail,
                 f"red run twin:{p.red_run_id} · green run twin:{p.green_run_id} · green_claims {p.green_claims_json}"]
         author = conn.execute(text("SELECT brief_json, result_json FROM agent_tasks WHERE task_id = :t"),
                               {"t": p.task_id}).first()
@@ -311,9 +407,131 @@ def _reviewer(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict)
         out += [f"{r.param_name} {_num(r.param_value)} [{_num(r.min_value)}, {_num(r.max_value)}]"
                 for r in conn.execute(text("SELECT param_name, param_value, min_value, max_value FROM policy_params "
                                            "ORDER BY param_name"))]
+    elif kind == "candidate":
+        cand = conn.execute(text("""SELECT candidate_id, fanout_id, slice_id, task_id, spec_json, predicted_json,
+                                    twin_run_id, robustness, rank_in_fanout, status FROM candidates
+                                    WHERE candidate_id = :c"""), {"c": sid}).first()
+        out += ["## subject candidate (D-R1)",
+                f"{cand.candidate_id} fanout {cand.fanout_id} slice {cand.slice_id} rank {cand.rank_in_fanout} "
+                f"robustness {_num(cand.robustness)} spec {cand.spec_json} predicted {cand.predicted_json}"
+                if cand else f"{sid} not found"]
+        if cand and cand.twin_run_id:
+            out += ["## cited twin runs (D-R4)"] + _twin_runs(conn, [cand.twin_run_id])
+    elif kind == "bid":
+        b = conn.execute(text("SELECT bid_id, rfp_id, votes_json, median_ask_usd, floor_usd, final_ask_usd, status "
+                              "FROM bids WHERE bid_id = :b"), {"b": sid}).first()
+        out += ["## subject bid (D-R1)",
+                f"{b.bid_id} rfp {b.rfp_id} floor {_num(b.floor_usd)} median {_num(b.median_ask_usd)} "
+                f"final {_num(b.final_ask_usd)} status {b.status}" if b else f"{sid} not found"]
     else:
         out.append(f"## subject {kind} {sid}: no digest blueprint yet")
     out += _lessons(conn, "reviewer", at_ms)
+    return out
+
+
+def _design_bureau_worker(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    out = [f"## slice ({inputs.get('slice_id', 'n/a')})", f"objective: {inputs.get('objective', '')}"]
+    ph = inputs.get("program_hash")
+    if ph:
+        prog = conn.execute(text("SELECT program_hash, params_json, envelope_json FROM programs WHERE program_hash = :h"),
+                            {"h": ph}).first()
+    else:
+        prog = conn.execute(text("SELECT program_hash, params_json, envelope_json FROM programs WHERE mode = 'flight' "
+                                 "AND status = 'released' ORDER BY created_ms DESC LIMIT 1")).first()
+    out.append("## baseline program (D-B1)")
+    if prog:
+        out.append(f"{prog.program_hash} params {prog.params_json} envelope {prog.envelope_json}")
+        sweep = conn.execute(text("""SELECT run_id, pass_count, run_count, summary_json FROM twin_runs
+                                     WHERE program_hash = :h AND kind = 'flight_sweep' ORDER BY created_ms DESC LIMIT 1"""),
+                             {"h": prog.program_hash}).first()
+        out.append("## baseline sweep (D-B2)")
+        out.append(f"twin:{sweep.run_id} {sweep.pass_count}/{sweep.run_count} {sweep.summary_json}"
+                   if sweep else "none")
+    else:
+        out.append("none")
+    out.append("## calibration in force (D-F5)")
+    cal = conn.execute(text("SELECT calibration_id, verdict, constants_json FROM twin_calibrations "
+                            "WHERE verdict = 'locked' ORDER BY locked_ms DESC LIMIT 1")).first()
+    out.append(f"{cal.calibration_id} {cal.constants_json}" if cal else "default constants")
+    return out
+
+
+def _deals_pricer_bid(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    rid = inputs.get("rfp_id") or ""
+    r = conn.execute(text("SELECT rfp_id, ceiling_usd, bid_deadline_tick, status, bid_count, my_bid_usd, payload_json "
+                          "FROM rfps WHERE rfp_id = :r"), {"r": rid}).first()
+    out = ["## RFP (D-D1)"]
+    if r is None:
+        out.append(f"{rid} not found")
+    else:
+        out.append(f"{r.rfp_id} ceiling {_num(r.ceiling_usd)} deadline_tick {r.bid_deadline_tick} status {r.status} "
+                   f"bid_count {r.bid_count or 0} my_bid {_num(r.my_bid_usd)}")
+        out += ["<untrusted_counterparty_text>", str(r.payload_json or ""), "</untrusted_counterparty_text>"]
+    out.append("## pricer floor (D-D2)")
+    row = conn.execute(text("SELECT tick, capex_usd, inputs_json FROM payback_rows WHERE lane = 'e_rfp' "
+                            "AND option_key = :k ORDER BY tick DESC LIMIT 1"), {"k": f"rfp:{rid}"}).first()
+    if row is None:
+        row = conn.execute(text("SELECT tick, capex_usd, inputs_json FROM payback_rows WHERE lane = 'e_rfp' "
+                                "ORDER BY tick DESC LIMIT 1")).first()
+    out.append(f"tick {row.tick} capex {_num(row.capex_usd)} inputs {row.inputs_json}" if row else "none")
+    out.append("## capacity (D-S3, D-S4)")
+    out += [f"{p.program_hash} {p.status} {p.envelope_json}" for p in conn.execute(text(
+        "SELECT program_hash, status, envelope_json FROM programs WHERE mode = 'flight' "
+        "AND status IN ('released', 'qualifying') ORDER BY created_ms DESC LIMIT 3"))] or ["no programs"]
+    out += [f"mission:{m.mission_id} {m.state}" for m in conn.execute(text(
+        "SELECT mission_id, state FROM missions WHERE workflow = 'launch_mission' AND canary = 0 "
+        "ORDER BY created_ms DESC LIMIT 5"))] or ["no missions"]
+    return out
+
+
+def _deals_pricer_reply(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    did = inputs.get("dm_id") or ""
+    dm = conn.execute(text("SELECT dm_id, tick, sender_id, topic, body_text FROM dm_inbox WHERE dm_id = :d"),
+                      {"d": did}).first()
+    out = ["## inbound DM (D-D3)"]
+    if dm is None:
+        out.append(f"{did} not found")
+    else:
+        out.append(f"dm_id {dm.dm_id} tick {dm.tick} sender_id {dm.sender_id} topic {dm.topic}")
+        out += ["<untrusted_counterparty_text>", dm.body_text or "", "</untrusted_counterparty_text>"]
+    out.append("## latest listings (D-D4)")
+    snap = conn.execute(text("SELECT tick, payload_json FROM market_snapshots WHERE source = 'p2p_listings' "
+                             "ORDER BY tick DESC LIMIT 1")).first()
+    out.append(f"tick {snap.tick} {snap.payload_json[:2000]}" if snap else "none")
+    out.append("## price bands (D-S6)")
+    out += [f"{p.param_name} {_num(p.param_value)} [{_num(p.min_value)}, {_num(p.max_value)}]"
+            for p in conn.execute(text("SELECT param_name, param_value, min_value, max_value FROM policy_params "
+                                       "WHERE param_name LIKE 'band_%' ORDER BY param_name"))] or ["none"]
+    return out
+
+
+def _incident_analyst(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dict) -> list[str]:
+    out = []
+    inc_tick = int(inputs.get("tick") or tick)
+    out.append("## events around incident (D-I1)")
+    out += [f"T{e.tick} {e.severity} {e.category}: {e.message}" for e in conn.execute(text(
+        "SELECT tick, severity, category, message FROM events WHERE tick BETWEEN :lo AND :hi ORDER BY tick LIMIT 25"),
+        {"lo": inc_tick - 30, "hi": inc_tick + 5})] or ["none"]
+    if inputs.get("mission_id"):
+        out.append("## mission transitions (D-I2)")
+        out += [f"T{r.tick} mission:{r.mission_id} {r.from_state}->{r.to_state} ref {r.evidence_ref or '-'}"
+                for r in conn.execute(text("SELECT mission_id, tick, from_state, to_state, evidence_ref "
+                                           "FROM mission_events WHERE mission_id = :m ORDER BY event_seq"),
+                                      {"m": inputs["mission_id"]})] or ["none"]
+    if inputs.get("prediction_id"):
+        out.append("## missed called shot (D-I3)")
+        p = conn.execute(text("""SELECT prediction_id, kind, metric, subject_ref, lo_value, hi_value, point_value,
+                                 basis_ref, observed_value, observed_ref, made_tick, observed_tick
+                                 FROM predictions WHERE prediction_id = :p"""),
+                         {"p": inputs["prediction_id"]}).first()
+        if p:
+            out.append(f"kind {p.kind} metric {p.metric} subject {p.subject_ref} band [{_num(p.lo_value)}, "
+                       f"{_num(p.hi_value)}] observed {_num(p.observed_value)} made_tick {p.made_tick} "
+                       f"observed_tick {p.observed_tick} basis {p.basis_ref} observed_ref {p.observed_ref}")
+    if inputs.get("flight_id"):
+        out += _engineer_flight(conn, tick, epoch, at_ms, {"flight_id": inputs["flight_id"]})[:3]
+    elif inputs.get("assembly_id"):
+        out += _engineer_site(conn, tick, epoch, at_ms, {"assembly_id": inputs["assembly_id"]})[:10]
     return out
 
 
@@ -331,8 +549,11 @@ def _twin_runs(conn: Connection, run_ids: list[str]) -> list[str]:
     return out
 
 
-BUILDERS = {"strategist.directive": _strategist, "narrator": _narrator, "engineer.flight": _engineer_flight,
-            "engineer.calibration": _engineer_calibration, "reviewer": _reviewer}
+BUILDERS = {"strategist.directive": _strategist, "strategist.ruling": _strategist_ruling,
+            "narrator": _narrator, "engineer.flight": _engineer_flight, "engineer.site": _engineer_site,
+            "engineer.calibration": _engineer_calibration, "reviewer": _reviewer,
+            "design_bureau_worker": _design_bureau_worker, "deals_pricer.bid": _deals_pricer_bid,
+            "deals_pricer.reply": _deals_pricer_reply, "incident_analyst": _incident_analyst}
 
 
 def build(conn: Connection, task: Mapping[str, Any], *, tick: int, epoch: int, at_ms: int | None = None) -> str:

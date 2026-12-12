@@ -123,7 +123,7 @@ class Dispatcher:
     def send(self, batch_id: str, tick: int) -> str:
         """Send one pending batch. Returns the batch status afterwards ('aborted' = left pending by fencing)."""
         with self.engine.connect() as c:
-            row = c.execute(text("SELECT status, canary, fencing_token, actions_json, queued_sends FROM batches "
+            row = c.execute(text("SELECT status, canary, fencing_token, actions_json, queued_sends, mission_id, step, sent_tick FROM batches "
                                  "WHERE batch_id = :b"), {"b": batch_id}).mappings().first()
         if row is None:
             raise LookupError(batch_id)
@@ -139,6 +139,13 @@ class Dispatcher:
                 _block(c, batch_id, "R0-dry", tick, {"reason": "DISPATCH_ENABLED != 1"}, False)
             return "blocked"
 
+        if row["mission_id"] and row["step"] in ("build", "fuel") and row["sent_tick"] is None:
+            from .investment import pending_hold
+            with self.engine.begin() as c:
+                reason = pending_hold(c, row, tick)
+                if reason:
+                    _block(c, batch_id, "R4", tick, {"reason": reason}, False)
+                    return "blocked"
         body = {"idempotency_key": batch_id, "actions": json.loads(row["actions_json"])}
         waits = list(RETRY_WAITS_S)
         while True:

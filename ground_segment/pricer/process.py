@@ -4,13 +4,19 @@ Every loop:
   - one nev_samples row per new tick (whoami NEV + that tick's telemetry_pulse)
   - experiment 1 (starting snapshot) at the first sample
   - payback_rows every PAYBACK_EVERY ticks from macro + catalog (+ assumptions, labelled)
-  - open NEV experiments finish SETTLE_TICKS after they start
+  - NEV experiments wait for receipts and a distinct post-settlement snapshot
   - pending Called Shots retry until the PredictionLedger exists
 Nothing here calls the network or another process: inputs come from the DB.
 """
 from __future__ import annotations
 
 import re
+import json
+import math
+
+from sqlalchemy import text
+from ..common.db import policy_param
+from . import costs
 from dataclasses import dataclass, field
 
 from sqlalchemy.engine import Engine
@@ -30,33 +36,90 @@ class State:
     registered: set = field(default_factory=set)      # (kind, subject_ref) already in the ledger
 
 
+def compute_assets(conn, tick):
+    """Resolve each deployed compute kit once, even after handoff to asset care."""
+    assets = {}
+    for r in conn.execute(text("""
+        SELECT workflow, subject_ref, params_json, state_since_tick FROM missions
+        WHERE canary = 0 AND state = 'OPERATING' AND workflow IN ('launch_mission','asset_care')
+        ORDER BY workflow DESC, mission_id""")):
+        p = json.loads(r.params_json)
+        launch = r.workflow == "launch_mission"
+        if p.get("kit_dropped") or p.get("payload_kind", None if launch else "compute_kit") != "compute_kit":
+            continue
+        ref = p.get("kit_label") if launch else r.subject_ref
+        if not ref:
+            continue
+        a = conn.execute(text("""
+            SELECT assembly_id, blueprint_id, node_id, status, alive, health, tick FROM assembly_telemetry
+            WHERE (assembly_id=:ref OR label=:ref) AND tick <= :t ORDER BY tick DESC LIMIT 1"""),
+            {"ref": ref, "t": tick}).first()
+        if a and (a.alive == 0 or a.health is not None and a.health <= 0.05 or str(a.status).lower() in ("wreck", "destroyed", "lost", "dead")
+                  or a.blueprint_id and a.blueprint_id != costs.COMPUTE_BLUEPRINT):
+            continue
+        node = (a.node_id if a else None) or p.get("destination_node") or ""
+        assets.setdefault(a.assembly_id if a else ref, (ref, node, r.state_since_tick))
+    return assets
+
+
+def _measure_fleet(conn, inp, assets, tick):
+    """Require 30 consecutive link samples per kit and matching settled revenue endpoints."""
+    if not assets or any(start > tick - 30 for _, _, start in assets.values()):
+        return
+    passes = 0
+    for asm in assets:
+        records = conn.execute(text("""
+            SELECT tick, link_tier, alive, health, has_fault, power_ok, in_transit, blueprint_id
+            FROM assembly_telemetry WHERE assembly_id=:a AND tick > :lo AND tick <= :hi ORDER BY tick"""),
+            {"a": asm, "lo": tick - 30, "hi": tick}).all()
+        if len(records) != 30 or any(r.link_tier == "unknown" or r.alive == 0 or r.has_fault or
+                                    r.power_ok == 0 or r.in_transit or r.health is not None and r.health <= 0.05 for r in records):
+            return
+        if not any(r.alive != 0 and r.health and r.health > 0.05 and r.blueprint_id == costs.COMPUTE_BLUEPRINT
+                   and r.link_tier == "high_gain_pass" for r in records):
+            return
+        passes += sum(r.link_tier == "high_gain_pass" for r in records)
+    inp.coverage = passes / (30 * len(assets))
+    delta = store.counter_growth(conn, tick - 30, tick)
+    if delta is not None:
+        inp.observed_compute_per_tick = delta[0] / 30
+
+
 def payback_inputs(conn, tick: int) -> payback.Inputs:
-    inp = payback.Inputs()
+    inp = payback.Inputs(max_age=int(policy_param(conn, "stale_data_ticks") or 10))
     m = store.latest_market(conn, "macro")
     if m:
-        mtick, macro = m
-        c = _curve(macro, "orbital_compute")
-        if c and c["q_cap"] is not None:
-            inp.q_world_compute = float(c["q_world"] or 0.0)
-            inp.q_cap_compute = float(c["q_cap"])
-            inp.macro_tick = mtick
-    # Our operating clusters and the duty each can hold (payback.GEO_DUTY / LEO_DUTY for the real kit).
-    from sqlalchemy import text as _t
-    duties = []
-    for (subj,) in conn.execute(_t("SELECT subject_ref FROM missions WHERE workflow = 'asset_care' "
-                                   "AND state = 'OPERATING' AND canary = 0")):
-        node = conn.execute(_t("SELECT node_id FROM assembly_telemetry WHERE assembly_id = :a ORDER BY tick DESC "
-                               "LIMIT 1"), {"a": subj}).scalar() or ""
-        duties.append(payback.GEO_DUTY if "geo" in node else payback.LEO_DUTY)
-    inp.cluster_duties = duties or None
-    inp.our_clusters = len(duties)
-    # Kit cost from the catalog the world cache stored (section 'modules'), sized like the kit table.
-    mods = store.catalog_section(conn, "modules")
-    if mods:
+        inp.macro_tick, macro = m
+        for name, lane in (("orbital_compute", "compute"), ("beamed_energy", "energy")):
+            curve = _curve(macro, name) or {}
+            for key in ("q_world", "q_cap"):
+                v = curve.get(key)
+                if type(v) in (int, float) and math.isfinite(v):
+                    setattr(inp, f"{key}_{lane}", v)
+    assets = compute_assets(conn, tick)
+    inp.cluster_duties = [payback.GEO_DUTY if "geo" in node else payback.LEO_DUTY
+                          for _, node, _ in assets.values()] or None
+    inp.our_clusters = len(assets)
+    _measure_fleet(conn, inp, assets, tick)
+    for raw, in conn.execute(text("""SELECT params_json FROM missions WHERE workflow='capex'
+                                     AND canary=0 AND state='OPERATIONAL'""")):
+        if json.loads(raw).get("kind") == "earth_pad_with_dish":
+            inp.n_dishes = 2
+    home = (store.whoami_at_or_before(conn, tick) or {}).get("home_spaceport_id")
+    inp.cluster_capex_usd = costs.kit_quote(conn, home)
+    inp.power_capex_usd = costs.kit_quote(conn, home, costs.POWER_BOM)
+    if inp.cluster_capex_usd:
+        prices = (store.catalog_section(conn, "spot_prices_by_hub") or {}).get(home) or {}
+        inp.fuel_usd = costs.fuel_quote(prices)
+        co = store.catalog_section(conn, "economy")["company"]
+        flight = costs.positive(co.get("hitl_flight_fee_usd"))
+        site = costs.positive(co.get("hitl_autonomy_fee_usd"))
+        if flight and site:
+            inp.qualification_usd = 4 * (flight + site)
+    elif mods := store.catalog_section(conn, "modules"):
+        # Partial catalog, indicative kit price only. No first-flight recovery until all costs are known.
         specs = kit.parse_modules({"modules": mods})
-        k = kit.plan(specs, kit.size_counts(specs), cost_mult=kit_cost_mult(conn))
-        if k.insured_cost_usd:
-            inp.cluster_capex_usd = k.insured_cost_usd
+        inp.cluster_capex_usd = kit.plan(specs, kit.size_counts(specs), cost_mult=kit_cost_mult(conn)).insured_cost_usd
     return inp
 
 
@@ -83,12 +146,12 @@ def start_experiment(engine: Engine, n: int, action_ref: str, spend_usd: float, 
     exp = nev.EXPERIMENTS[n]
     lo, hi, point = exp.band(spend_usd)
     with engine.begin() as conn:
-        before = store.nev_at(conn, tick)
-        if before is None:
+        observed = _observation(conn, tick)
+        if not observed or tick - observed[0] > int(policy_param(conn, "stale_data_ticks") or 10):
             return None
         store.start_experiment(conn, nev.start_row(
             nev.Experiment(exp.n, f"{exp.hypothesis} | spend ${spend_usd:,.0f} band=[{lo:.2f},{hi:.2f}]",
-                           exp.predicted_frac_of_spend, exp.band_frac_of_spend), action_ref, tick, before))
+                           exp.predicted_frac_of_spend, exp.band_frac_of_spend), action_ref, tick, observed[1]))
     shot = shots.nev_experiment(exp.experiment_id, lo, hi, point, tick)
     return shot
 
@@ -102,33 +165,30 @@ def due_shots(conn, tick: int) -> list[dict]:
     """
     from sqlalchemy import text
     have = {(k, s) for k, s in conn.execute(text("SELECT kind, subject_ref FROM predictions"))}
-    m = store.latest_market(conn, "macro")
-    q_world, q_cap = 0.0, 90.0
-    if m:
-        c = _curve(m[1], "orbital_compute")
-        if c and c["q_cap"]:
-            q_world, q_cap = float(c["q_world"] or 0), float(c["q_cap"])
+    inp = payback_inputs(conn, tick)
     out = []
-    rows = conn.execute(text("SELECT mission_id, workflow, subject_ref, state, state_since_tick, params_json "
-                             "FROM missions WHERE canary = 0 ORDER BY created_ms")).all()
-    operating = [r for r in rows if r.workflow == "asset_care" and r.state == "OPERATING"]
-    for r in operating:
-        subj = f"asset:{r.subject_ref}"
-        if ("asset_revenue", subj) in have:
+    assets = compute_assets(conn, tick)
+    fresh = payback.valid_market(tick, inp)
+    for ref, node, _ in assets.values():
+        # Company counters cannot establish single-asset income after a second kit joins the lane.
+        if len(assets) != 1 or not fresh or ("asset_revenue", f"asset:{ref}") in have:
             continue
-        node = conn.execute(text("SELECT node_id FROM assembly_telemetry WHERE assembly_id = :a ORDER BY tick DESC "
-                                 "LIMIT 1"), {"a": r.subject_ref}).scalar() or ""
         orbit = "geo" if "geo" in node else "leo"
-        key = payback.GEO_KEY if orbit == "geo" else payback.LEO_KEY
-        others = max(0, len(operating) - 1) * payback.CLUSTER_PFLOPS * payback.pass_fraction(1)
-        out.append(shots.asset_revenue(r.subject_ref, orbit, 1, max(0.0, q_world - others), q_cap, key))
-    clusters = max(1, len(operating))
+        key = payback.GEO_KEY if orbit == "geo" else payback.SSO_KEY if node == "sso_polar" else payback.LEO_KEY
+        duty = payback.GEO_DUTY if orbit == "geo" else payback.LEO_DUTY
+        rivals = max(0.0, inp.q_world_compute - duty * payback.CLUSTER_PFLOPS * payback.coverage(inp))
+        out.append(shots.asset_revenue(ref, orbit, inp.n_dishes, rivals, inp.q_cap_compute, key,
+                                       coverage=payback.coverage(inp)))
+    rows = conn.execute(text("SELECT mission_id, workflow, state, state_since_tick FROM missions "
+                             "WHERE canary=0 AND workflow='capex' AND state IN ('ORDERED', 'BUILDING', 'OPERATIONAL')"))
+    clusters = len(assets)
     for r in rows:
-        if r.workflow != "capex" or r.state in ("FAILED", "CANCELED") or ("payback", f"mission:{r.mission_id}") in have:
+        if not fresh or clusters not in payback.DISH_ROW_CLUSTERS or ("payback", f"mission:{r.mission_id}") in have:
             continue
-        key = f"second_pad_dish_n{min(3, clusters)}"
+        key = f"second_pad_dish_n{clusters}"
         pb_ticks = conn.execute(text("SELECT payback_ticks FROM payback_rows WHERE option_key = :k "
-                                     "ORDER BY tick DESC LIMIT 1"), {"k": key}).scalar()
+                                     "AND tick BETWEEN :lo AND :hi ORDER BY tick DESC LIMIT 1"),
+                                {"k": key, "lo": tick - inp.max_age, "hi": tick}).scalar()
         if pb_ticks:
             out.append(shots.payback_shot(r.mission_id, float(pb_ticks), int(r.state_since_tick), key))
     for e in store.open_experiments(conn):
@@ -138,6 +198,60 @@ def due_shots(conn, tick: int) -> list[dict]:
             lo, hi = float(mm.group(1)), float(mm.group(2))
             out.append(shots.nev_experiment(e["experiment_id"], lo, hi, (lo + hi) / 2, int(e["start_tick"])))
     return out
+
+
+def _observation(conn, tick, *, after=False):
+    """Read an actual whoami observation, never a carried-forward NEV sample."""
+    relation, order = (">=", "ASC") if after else ("<=", "DESC")
+    row = conn.execute(text(f"""SELECT tick, payload_json FROM world_snapshots WHERE source='whoami'
+         AND tick {relation} :t ORDER BY tick {order}, fetched_ms DESC LIMIT 1"""), {"t": tick}).first()
+    if row:
+        sample = nev.build_sample(row.tick, json.loads(row.payload_json), None)
+        if sample and math.isfinite(sample["nev_usd"]):
+            return row.tick, sample["nev_usd"]
+    return None
+
+
+def _settle(conn, exp, top):
+    """One isolated receipt or a complete batch, bracketed by distinct company observations."""
+    band = _BAND.search(exp["hypothesis"])
+    before = _observation(conn, exp["start_tick"])
+    if not band or not before:
+        return False
+    ref = exp["action_ref"]
+    match = re.fullmatch(r"receipt:(\d+):(\d+)", ref)
+    if match:
+        receipts = conn.execute(text("""SELECT tick, ok FROM receipts WHERE stream_epoch=:e AND seq=:s"""),
+                                {"e": int(match[1]), "s": int(match[2])}).all()
+    elif ref.startswith("batch:"):
+        receipts = conn.execute(text("""SELECT r.tick, r.ok FROM batch_actions a LEFT JOIN receipts r
+            ON a.receipt_epoch=r.stream_epoch AND a.receipt_seq=r.seq WHERE a.batch_id=:b"""),
+            {"b": ref[6:]}).all()
+    else:
+        return False
+    if not receipts or any(r.tick is None for r in receipts):
+        return False
+    last = max(r.tick for r in receipts)
+    after = _observation(conn, max(exp["start_tick"] + SETTLE_TICKS, last + SETTLE_TICKS), after=True)
+    if not after or after[0] > top:
+        return False
+    bounds = {"lo": before[0], "hi": after[0]}
+    def during(table, col, expr, condition=""):
+        return conn.execute(text(f"SELECT {expr} FROM {table} WHERE {col} > :lo AND {col} <= :hi {condition}"),
+                            bounds).scalar() or 0
+    growth = store.counter_growth(conn, before[0], after[0])
+    clean = (before[1] == exp["nev_before_usd"] and all(r.ok and r.tick > before[0] and
+             r.tick >= exp["start_tick"] for r in receipts) and growth is not None
+             and during("receipts", "tick", "count(*)", "AND ok=1") == len(receipts)
+             and not during("fills", "tick", "count(*)", "AND our_side IN ('buy','sell')"))
+    delta, verdict = None, "inconclusive"
+    if clean:
+        fees = (during("stand_runs", "created_tick", "sum(cost_usd)") +
+                during("world_snapshots", "tick", "sum(cost_usd)"))
+        delta = after[1] - before[1] - sum(growth) + fees
+        verdict = nev.verdict(delta, float(band[1]), float(band[2]))
+    store.finish_experiment(conn, exp["experiment_id"], after[0], after[1], verdict, delta=delta)
+    return True
 
 
 def step(engine: Engine, state: State) -> dict:
@@ -160,7 +274,8 @@ def step(engine: Engine, state: State) -> dict:
                     exp = nev.EXPERIMENTS[1]
                     store.start_experiment(conn, nev.start_row(exp, f"metric:nev@{t}", t, row["nev_usd"]))
                     v = "confirmed" if abs(row["nev_usd"] - row["cash_usd"]) <= 1.0 else "refuted"
-                    store.finish_experiment(conn, exp.experiment_id, t, row["cash_usd"], v)
+                    store.finish_experiment(conn, exp.experiment_id, t, row["nev_usd"], v,
+                                            delta=row["cash_usd"] - row["nev_usd"])
                     first_ever = False
 
         if state.last_payback_tick is None or top - state.last_payback_tick >= PAYBACK_EVERY:
@@ -172,14 +287,8 @@ def step(engine: Engine, state: State) -> dict:
         for e in store.open_experiments(conn):
             if top - e["start_tick"] < SETTLE_TICKS:
                 continue
-            after = store.nev_at(conn, top)
-            m = _BAND.search(e["hypothesis"])
-            if after is None or not m:
-                continue
-            lo, hi = float(m.group(1)), float(m.group(2))
-            store.finish_experiment(conn, e["experiment_id"], top, after,
-                                    nev.verdict(after - e["nev_before_usd"], lo, hi))
-            out["experiments_finished"] += 1
+            if _settle(conn, e, top):
+                out["experiments_finished"] += 1
 
     with engine.begin() as conn:
         due = due_shots(conn, top)

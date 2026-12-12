@@ -53,6 +53,10 @@ class World:
         with self.engine.begin() as c:
             c.execute(text("INSERT INTO stream_packets (stream_epoch, seq, tick, kind, payload_json, received_ms, source) "
                            "VALUES (7, :s, :t, 'telemetry_pulse', '{}', :r, 'ws')"), {"s": self.seq, "t": self.tick, "r": FUTURE})
+            c.execute(text("""INSERT INTO telemetry (stream_epoch,tick,seq,cash_usd,credit_debt_usd,
+                home_wind_shear_ms,payload_json)
+                SELECT 7,:t,:s,cash_usd,credit_debt_usd,home_wind_shear_ms,'{}' FROM telemetry
+                WHERE tick<:t ORDER BY tick DESC LIMIT 1 ON CONFLICT DO NOTHING"""), {"t": self.tick, "s": self.seq})
             db.advance_cursor(c, 7, self.seq, self.tick)
 
     def tick_once(self, n=1):

@@ -1,0 +1,68 @@
+{
+  "title": "DealReply",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "dm_id",
+    "reply_kind",
+    "counter_price_usd",
+    "message_text",
+    "justification"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "counterparty_history",
+          "our_listings"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "dm_id": {
+      "type": "string"
+    },
+    "reply_kind": {
+      "type": "string",
+      "enum": [
+        "no_reply",
+        "decline",
+        "ask_clarify",
+        "counter",
+        "accept_listed_terms"
+      ]
+    },
+    "counter_price_usd": {
+      "type": "number"
+    },
+    "message_text": {
+      "type": "string"
+    },
+    "justification": {
+      "type": "string"
+    }
+  }
+}

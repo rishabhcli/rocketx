@@ -1,15 +1,4 @@
-"""What the company should build next, ranked by code from the payback math (read-only, no LLM).
-
-The Strategist digest and Mission Control read this so the agents act on the same priorities:
-  1. Rank kit destinations by qualification, cost, and payback.
-  2. The second pad + ground dish is ordered as soon as it clears the 600-tick rule (R16), counting
-     kits already in flight, so the 12-tick pad build finishes as the tipping cluster comes online.
-  3. Satellites are paid in cash, never credit (their payback is longer than the 600-tick credit rule).
-
-    from ground_segment.pricer.priorities import recommend
-    with engine.begin() as conn:
-        for r in recommend(conn): print(r["rank"], r["action"], r["why"])
-"""
+"""Evidence shared by Mission Control, the Strategist and the daemon. No simulator calls."""
 from __future__ import annotations
 
 import json
@@ -17,112 +6,71 @@ import json
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
-from . import payback as pb
-from . import store
-from .prices import _curve
-
-PAD_BUILD_TICKS = 12
-TERMINAL = ("COMPLETE", "FAILED", "PARKED", "CANCELED", "OPERATING", "DEPLOYED")
+from ..common.db import policy_param
+from . import payback as pb, process, store
+from .opportunities import compute_options
 
 
-def _j(s):
-    try:
-        return json.loads(s) if s else {}
-    except ValueError:
-        return {}
-
-
-def _geo_node(conn) -> str | None:
-    """A GEO node id from the cached catalog ('nodes' section) [CONFIRM name]."""
-    nodes = store.catalog_section(conn, "nodes")
-    ids = list(nodes) if isinstance(nodes, dict) else [n.get("id") or n.get("node_id") for n in (nodes or [])
-                                                        if isinstance(n, dict)]
-    geo = sorted(i for i in ids if i and "geo" in str(i).lower())
-    return geo[0] if geo else None
-
-
-def _geo_reachable(conn, geo: str | None) -> tuple[bool, str]:
-    """True if a released flight program's envelope mentions a GEO destination."""
-    for status, env in conn.execute(text("SELECT status, envelope_json FROM programs WHERE mode = 'flight' "
-                                         "AND status = 'released'")):
-        blob = (env or "").lower()
-        if (geo and geo.lower() in blob) or "geo" in blob:
-            return True, f"{status} flight program covers GEO"
-    return False, "no released flight program covers GEO yet"
+def pad_case(conn, tick, *, exclude=None):
+    """R16 requires a fresh row for the exact operating fleet and a measured upper bound on gains."""
+    inp = process.payback_inputs(conn, tick)
+    n = inp.our_clusters
+    limit = float(policy_param(conn, "capex_max_payback_ticks") or pb.RECOVERY_TICKS)
+    key = f"second_pad_dish_n{n}"
+    gain = pb.pad_gain(inp, n) if n and pb.valid_market(tick, inp) else None
+    recovery = pb.PAD_BUILD_TICKS + pb.PAD_DISH_CAPEX_USD / gain if gain else None
+    reasons = []
+    existing = conn.execute(text("""SELECT mission_id FROM missions WHERE workflow='capex' AND canary=0
+                                   AND state NOT IN ('FAILED','CANCELED')"""))
+    if any(mid != exclude for mid, in existing):
+        reasons.append("existing pad request or installation")
+    if tick + (recovery or limit) > pb.SCHEDULED_END_TICK:
+        reasons.append("insufficient time before the scheduled match end")
+    if not inp.coverage or not inp.observed_compute_per_tick or inp.coverage >= 1:
+        reasons.append("need 30 ticks of healthy compute, missed passes and settled income")
+    if not recovery or recovery > limit:
+        reasons.append(f"incremental income must exceed ${pb.PAD_DISH_CAPEX_USD / (limit - pb.PAD_BUILD_TICKS):,.2f}"
+                       f" per tick including {pb.PAD_BUILD_TICKS} construction ticks")
+    row = conn.execute(text("""SELECT payback_ticks, inputs_json, capex_usd FROM payback_rows
+        WHERE option_key=:key AND tick BETWEEN :lo AND :t ORDER BY tick DESC LIMIT 1"""),
+        {"key": key, "lo": tick - inp.max_age, "t": tick}).first()
+    if (not row or not row.payback_ticks or row.payback_ticks > limit or row.capex_usd != pb.PAD_DISH_CAPEX_USD
+            or json.loads(row.inputs_json).get("coverage", {}).get("source") != "telemetry"):
+        reasons.append("need a fresh qualifying payback row for the operating fleet")
+    return {"clusters": n, "coverage": inp.coverage, "observed_usd_per_tick": inp.observed_compute_per_tick,
+            "incremental_usd_per_tick": gain, "payback_ticks": recovery, "option_key": key, "hold_reasons": reasons}
 
 
 def recommend(conn: Connection, compute=None) -> list[dict]:
-    m = store.latest_market(conn, "macro")
-    q_world, q_cap, macro_ref = 0.0, 90.0, "assumed"
-    if m:
-        c = _curve(m[1], "orbital_compute")
-        if c and c["q_cap"]:
-            q_world, q_cap, macro_ref = float(c["q_world"] or 0), float(c["q_cap"]), f"macro@{m[0]}"
-
-    duties = []
-    for (subj,) in conn.execute(text("SELECT subject_ref FROM missions WHERE workflow = 'asset_care' "
-                                     "AND state = 'OPERATING' AND canary = 0")):
-        node = conn.execute(text("SELECT node_id FROM assembly_telemetry WHERE assembly_id = :a "
-                                 "ORDER BY tick DESC LIMIT 1"), {"a": subj}).scalar() or ""
-        duties.append(pb.GEO_DUTY if "geo" in node else pb.LEO_DUTY)
-    in_flight = []
-    for mid, state, params in conn.execute(text("SELECT mission_id, state, params_json FROM missions "
-                                                "WHERE workflow = 'launch_mission' AND canary = 0")):
-        p = _j(params)
-        if state not in TERMINAL and "kit" in str(p.get("payload_kind", "")).lower():
-            in_flight.append((mid, p.get("destination_node", "")))
-    capex_open = conn.execute(text("SELECT count(*) FROM missions WHERE workflow = 'capex' "
-                                   "AND state NOT IN ('FAILED', 'CANCELED')")).scalar() or 0
-    n_now = len(duties)
-    n_soon = n_now + len(in_flight)
-    own = n_now * pb.CLUSTER_PFLOPS * pb.pass_fraction(2 if capex_open else 1)
-    q_rival = max(0.0, q_world - own)
-    geo, leo = pb.GEO_DUTY, pb.LEO_DUTY
-    geo_node = _geo_node(conn)
-    reach, _ = _geo_reachable(conn, geo_node)
-    if compute is None:
-        from .opportunities import compute_options
-        compute = compute_options(conn)
-    option = compute[0]
+    option = (compute or compute_options(conn))[0]
     dest = option["destination_node"]
+    tick = option["as_of_tick"]
+    market = store.latest_market(conn, "macro")
     if option["eligible"]:
-        kit_priority = {"action": f"Send the next compute kit to {dest}",
-                        "why": f"Payback {option['payback_ticks']:.0f} ticks from qualified mission and current evidence",
-                        "refs": [option["launch_cost_source"]], "priority": "high"}
+        kit = {"action": f"Send the next compute kit to {dest}",
+               "why": f"Estimated recovery in {option['payback_ticks']:.0f} ticks. "
+                      f"Budget at least ${option['cost_usd'] * 1.10:,.2f} including the 10% cushion. "
+                      f"Downside surplus ${option['downside_net_usd']:,.0f}",
+               "refs": [option["launch_cost_source"]], "priority": "high"}
     else:
-        kit_priority = {"action": f"Hold compute kit for {dest}",
-                        "why": ". ".join(option["hold_reasons"]), "refs": [], "priority": "info"}
-    out = [kit_priority]
-
-    # 2. Second pad + dish
-    fleet = duties + [geo if (reach and (not d or "geo" in d.lower())) else leo for _, d in in_flight]
-    duty = sum(fleet) / len(fleet) if fleet else (geo if reach else leo)
-    need = pb.clusters_for_dish(duty, q_rival=q_rival, q_cap=q_cap)
-    if capex_open:
-        out.append({"action": "Second pad + dish already ordered: no new capex request",
-                    "why": "one capex mission is open", "refs": [], "priority": "info"})
-    elif need is not None and n_soon >= need:
-        k = min(max(need, n_now), 6)
-        out.append({"action": "Request the second pad with ground dish now (capex earth_pad_with_dish, a spaceport "
-                              ">= 124 deg from home)",
-                    "why": f"{n_now} clusters operating + {len(in_flight)} in flight >= {need} needed at duty "
-                           f"{duty:.2f}; the pad takes {PAD_BUILD_TICKS} ticks, so order before the tipping cluster "
-                           f"goes live; R16 row second_pad_dish_n{k}",
-                    "refs": [f"metric:payback:second_pad_dish_n{k}"], "priority": "high"})
-    else:
-        out.append({"action": f"Second pad + dish after cluster {need or '>12'}",
-                    "why": f"at duty {duty:.2f} it clears the 600-tick rule at {need} clusters "
-                           f"(now {n_now}, in flight {len(in_flight)}); GEO kits get there sooner",
-                    "refs": [f"metric:payback:second_pad_dish_n{min(need or 6, 6)}"], "priority": "next"})
-
-    # 3. Funding rule
-    kit_pb = conn.execute(text("SELECT payback_ticks FROM payback_rows WHERE option_key = :k "
-                               "ORDER BY tick DESC LIMIT 1"), {"k": pb.GEO_KEY}).scalar()
-    out.append({"action": "Pay for kits in cash; do not draw credit for them",
-                "why": f"kit-only payback is {kit_pb:,.0f} ticks before delivery costs" if kit_pb else
-                       "kit payback is above the 600-tick credit rule at Earth-buildable duty",
-                "refs": [f"metric:payback:{pb.GEO_KEY}"], "priority": "rule"})
-    for i, r in enumerate(out, 1):
-        r["rank"] = i
-        r["basis"] = macro_ref
+        kit = {"action": f"Hold compute kit for {dest}", "why": ". ".join(option["hold_reasons"]),
+               "refs": [], "priority": "info"}
+    starter = option.get("starter_scenario")
+    if not option["eligible"] and starter and starter["home_downside_net_usd"] is not None:
+        kit["why"] += (f". At 80% uptime and recent worst pricing, home coverage leaves "
+                       f"${starter['home_downside_net_usd']:,.0f} after the cost buffer. "
+                       "External coverage is unverified.")
+    pad = pad_case(conn, tick)
+    reasons = pad["hold_reasons"]
+    if (option["free_cash_usd"] or 0) < pb.PAD_DISH_CAPEX_USD or policy_param(conn, "halt"):
+        reasons.append("check available cash and halt status")
+    dish = {"action": "Hold second pad and dish" if reasons else "Review a second pad and dish at least 124° from home",
+            "why": ". ".join(reasons) if reasons else
+                   f"{pad['payback_ticks']:.0f} ticks to recover. Compare verified paid peering coverage first.",
+            "priority": "info" if reasons else "high", "refs": [] if reasons else [f"metric:payback:{pad['option_key']}"]}
+    out = [kit, dish, {"action": "Fund kits with available cash only",
+                       "why": "Credit is disabled. Keep the reserve and all active commitments intact.",
+                       "refs": [], "priority": "rule"}]
+    for i, entry in enumerate(out, 1):
+        entry.update(rank=i, basis=f"macro@{market[0]}" if market else "unavailable")
     return out

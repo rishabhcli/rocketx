@@ -2,6 +2,7 @@
 
     .venv/bin/python -m pytest -q tests/web/test_web_status_v0.py
 """
+import os
 import re
 
 import pytest
@@ -122,7 +123,60 @@ def test_mission_control_page_is_served(client):
     r = client.get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     assert "Mission Control" in r.text and "fetch('status'" in r.text
+    assert "fetch('economy'" in r.text and "fetch('ops'" in r.text
+    assert "<!-- mission_control" not in r.text and "<!-- details.js" not in r.text
+    artwork = client.get("/orbit.webp")
+    assert artwork.headers["content-type"] == "image/webp" and artwork.content[8:12] == b"WEBP"
     assert not SECRET.search(r.text)
+
+
+def test_dashboard_live_updates_and_viewport(client, engine):
+    """Optional browser check. Install playwright and run playwright install chromium."""
+    pw = pytest.importorskip("playwright.sync_api")
+    # Route browser requests through real FastAPI responses without starting the supervisor.
+    responses = {path: client.get(path) for path in ("/", "/status", "/ops", "/economy", "/orbit.webp")}
+    errors = []
+
+    def respond(route):
+        response = responses[route.request.url.removeprefix("http://testserver")]
+        if response is None:
+            route.fulfill(status=503)
+        else:
+            route.fulfill(body=response.content, content_type=response.headers["content-type"])
+
+    with pw.sync_playwright() as driver:
+        browser = driver.chromium.launch(executable_path=os.getenv("CHROMIUM_EXECUTABLE"))
+        page = browser.new_page()
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.route("http://testserver/**", respond)
+        page.goto("http://testserver/")
+        pw.expect(page.locator("#health")).to_have_text("Standby")
+        _packets(engine, 3, 120, 1907, age_ms=800)
+        for n in range(20):
+            _mission(engine, f"LM-{n:03}", "AWAITING_WEATHER", 1900)
+        responses["/status"] = client.get("/status")
+        pw.expect(page.locator("#health")).to_have_text("Live")
+        for width, height in [(1440, 900), (1366, 768), (390, 844), (320, 568), (812, 375)]:
+            page.set_viewport_size({"width": width, "height": height})
+            page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            overflow = page.evaluate("""() => Array.from(document.querySelectorAll(
+                'html, body, header, main, section, .list, .ledger, button, footer'
+            )).filter(el => el.clientHeight && (el.scrollHeight > el.clientHeight + 1 ||
+                el.scrollWidth > el.clientWidth + 1)).map(el => el.id || el.outerHTML.slice(0, 80))""")
+            assert not overflow, (width, height, overflow)
+        page.get_by_label("Next ops page").click()
+        entry = page.locator("#records button").first
+        assert entry.get_attribute("data-id") != "LM-000"
+        entry.click()
+        pw.expect(page.locator("#item")).to_have_value(entry.get_attribute("data-id"))
+        page.keyboard.press("Escape")
+        good = responses["/economy"]
+        responses["/economy"] = None
+        pw.expect(page.locator("#finance")).to_have_attribute("data-stale", "true")
+        responses["/economy"] = good
+        pw.expect(page.locator("#finance")).to_have_attribute("data-stale", "false")
+        assert not errors
+        browser.close()
 
 
 def test_economy_route_is_served_without_secrets(client, engine):

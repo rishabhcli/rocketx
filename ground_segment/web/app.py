@@ -9,7 +9,7 @@ import pathlib
 import statistics
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -329,8 +329,16 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
 
 @router.get("/", response_class=HTMLResponse)
 def mission_control() -> HTMLResponse:
-    """Mission Control (research/07): a static page that polls /status every 2 s."""
-    return HTMLResponse(MISSION_CONTROL_HTML.read_text(), headers={"Cache-Control": "no-store"})
+    """Ship the dashboard as one document, including its styles and read-only client."""
+    page = MISSION_CONTROL_HTML.read_text()
+    for name in ("mission_control.css", "details.js", "mission_control.js"):
+        page = page.replace(f"<!-- {name} -->", MISSION_CONTROL_HTML.with_name(name).read_text())
+    return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/orbit.webp", include_in_schema=False)
+def fleet_artwork() -> FileResponse:
+    return FileResponse(MISSION_CONTROL_HTML.with_name("orbit.webp"), media_type="image/webp")
 
 
 @router.get("/economy")

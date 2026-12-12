@@ -1,0 +1,71 @@
+{
+  "title": "Ruling",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "subject_ref",
+    "decision",
+    "why",
+    "cost_if_wrong",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "all_round_transcript_summaries",
+          "payback_rows_all"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "subject_ref": {
+      "type": "string"
+    },
+    "decision": {
+      "type": "string",
+      "enum": [
+        "keep_last_qualified",
+        "switch_lane",
+        "retry_with_new_brief",
+        "escalate_human"
+      ]
+    },
+    "why": {
+      "type": "string"
+    },
+    "cost_if_wrong": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}

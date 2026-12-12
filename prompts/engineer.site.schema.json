@@ -1,0 +1,212 @@
+{
+  "title": "SitePatch",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "concerns",
+    "needs_context",
+    "blocked_reason",
+    "assembly_id",
+    "base_program_hash",
+    "change_kind",
+    "params",
+    "source_text",
+    "hypothesis",
+    "expected_effect",
+    "red_run_id",
+    "green_run_id",
+    "scenarios",
+    "green_claims",
+    "lessons",
+    "justification",
+    "cited_refs"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "done",
+        "done_with_concerns",
+        "needs_context",
+        "blocked"
+      ]
+    },
+    "concerns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "needs_context": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "asset_history_120",
+          "stand_results_all",
+          "fault_events_all",
+          "program_source"
+        ]
+      }
+    },
+    "blocked_reason": {
+      "type": "string"
+    },
+    "assembly_id": {
+      "type": "string"
+    },
+    "base_program_hash": {
+      "type": "string"
+    },
+    "change_kind": {
+      "type": "string",
+      "enum": [
+        "params",
+        "source"
+      ]
+    },
+    "params": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "duty_max",
+        "t_bus_target_k",
+        "t_bus_shed_k",
+        "t_bus_heater_k",
+        "battery_min_frac",
+        "heater_kw",
+        "cryo_ullage_kpa",
+        "evade_risk_pct",
+        "duty_step"
+      ],
+      "properties": {
+        "duty_max": {
+          "type": "number"
+        },
+        "t_bus_target_k": {
+          "type": "number"
+        },
+        "t_bus_shed_k": {
+          "type": "number"
+        },
+        "t_bus_heater_k": {
+          "type": "number"
+        },
+        "battery_min_frac": {
+          "type": "number"
+        },
+        "heater_kw": {
+          "type": "number"
+        },
+        "cryo_ullage_kpa": {
+          "type": "number"
+        },
+        "evade_risk_pct": {
+          "type": "number"
+        },
+        "duty_step": {
+          "type": "number"
+        }
+      }
+    },
+    "source_text": {
+      "type": "string"
+    },
+    "hypothesis": {
+      "type": "string"
+    },
+    "expected_effect": {
+      "type": "string"
+    },
+    "red_run_id": {
+      "type": "string",
+      "pattern": "^TR-[0-9]+$"
+    },
+    "green_run_id": {
+      "type": "string",
+      "pattern": "^TR-[0-9]+$"
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "lunar_night",
+          "cme_storm",
+          "cryo_boiloff",
+          "silica_glaze",
+          "high_heat",
+          "kessler_debris",
+          "orbital_conjunction"
+        ]
+      }
+    },
+    "green_claims": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scenarios_run",
+        "scenarios_passed",
+        "min_health"
+      ],
+      "properties": {
+        "scenarios_run": {
+          "type": "integer"
+        },
+        "scenarios_passed": {
+          "type": "integer"
+        },
+        "min_health": {
+          "type": "number"
+        }
+      }
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "lesson_text",
+          "evidence_refs",
+          "applies_to"
+        ],
+        "properties": {
+          "lesson_text": {
+            "type": "string"
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(qual|flight|receipt):[A-Za-z0-9_.:@-]+$"
+            }
+          },
+          "applies_to": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "strategist",
+                "engineer.flight",
+                "engineer.site",
+                "reviewer"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "justification": {
+      "type": "string"
+    },
+    "cited_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^(qual|flight|receipt|packet|twin|mission|batch|lesson|metric):[A-Za-z0-9_.:@-]+$"
+      }
+    }
+  }
+}

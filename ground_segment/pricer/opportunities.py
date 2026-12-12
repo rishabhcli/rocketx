@@ -1,21 +1,20 @@
-"""Read-only evidence for reinvestment. The daemon owns authorization and spending."""
+"""Reinvestment evidence and operator quotes. The daemon owns authorization and spending."""
 from __future__ import annotations
 
 import json
-import math
+from types import SimpleNamespace
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ..common.db import policy_param
-from ..desk.inputs import committed_budget
-from . import kit, payback, process, store
-from .prices import _curve
+from ..desk.inputs import committed_budget, outstanding_delivery_cost
+from . import costs as catalog_costs, kit, payback, process, reinvestment, store
 
-KIT_BLUEPRINT = "bp-38059"
+KIT_BLUEPRINT = catalog_costs.COMPUTE_BLUEPRINT
 FIRST_DESTINATION = "sso_polar"
 STARTER_BLUEPRINT = "bp_starter_lifter_mk1"
-STARTER_FUEL_T = {"lox": 415.0, "lch4": 91.0, "lh2": 16.0}
+STARTER_FUEL_T = catalog_costs.STARTER_BUY_T
 
 
 def _object(raw: str) -> dict:
@@ -27,7 +26,7 @@ def _object(raw: str) -> dict:
 
 
 def _positive(value) -> bool:
-    return isinstance(value, (float, int)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+    return reinvestment.finite(value) and value > 0
 
 
 def _fresh(at: int | None, tick: int, max_age: int) -> bool:
@@ -41,13 +40,8 @@ def _port(conn: Connection, home: str | None) -> dict:
 
 
 def _fuel_estimate(conn: Connection, port: dict) -> float | None:
-    prices = (store.catalog_section(conn, "spot_prices_by_hub") or {}).get("earth", {})
-    multiplier = port.get("propellant_cost_mult")
-    if not _positive(multiplier) or not all(_positive(prices.get(name)) for name in STARTER_FUEL_T):
-        return None
-    # Use the end-of-order ask as a conservative estimate until a current quote is available.
-    return sum(prices[name] * tonnes * 1.07 * math.exp(0.00026 * tonnes) * multiplier
-               for name, tonnes in STARTER_FUEL_T.items())
+    prices = (store.catalog_section(conn, "spot_prices_by_hub") or {}).get(port.get("id"), {})
+    return catalog_costs.fuel_quote(prices, conservative=True)
 
 
 def _released_envelopes(conn: Connection) -> dict[str, list[tuple[str, dict]]]:
@@ -61,7 +55,21 @@ def _released_envelopes(conn: Connection) -> dict[str, list[tuple[str, dict]]]:
     return out
 
 
-def compute_options(conn: Connection) -> list[dict]:
+def _starter(conn, home, tick):
+    """A free vehicle requires current evidence of an empty, intact starter at this port."""
+    return conn.execute(text("""
+        SELECT a.assembly_id FROM assembly_telemetry a
+        WHERE a.tick BETWEEN :lo AND :hi AND a.node_id=:home
+          AND (a.blueprint_id=:bp OR (a.blueprint_id IS NULL AND a.assembly_id='asm_starter_lifter_1'
+                                      AND a.label='Starter Lifter Mk-I'))
+          AND a.shape='full' AND (a.alive IS NULL OR a.alive=1) AND a.in_transit=0 AND a.health>=0.8 AND a.has_fault=0 AND a.fuel_t=0
+          AND NOT EXISTS (SELECT 1 FROM assembly_telemetry b
+                          WHERE b.assembly_id=a.assembly_id AND b.tick>a.tick)
+        ORDER BY a.tick DESC, a.assembly_id LIMIT 1
+    """), {"home": home, "lo": tick-1, "hi": tick, "bp": STARTER_BLUEPRINT}).scalar()
+
+
+def compute_options(conn: Connection, *, exclude_mission_id=None) -> list[dict]:
     """Rank compute destinations with qualification, cost provenance, and explicit hold reasons.
 
     The optional current launch quote is a starter_reflight row with inputs_json.launch_quote,
@@ -79,24 +87,27 @@ def compute_options(conn: Connection) -> list[dict]:
     home = _object(company.payload_json).get("home_spaceport_id") if company else None
     port = _port(conn, home)
     specs = kit.parse_modules({"modules": store.catalog_section(conn, "modules") or []})
-    plan = kit.plan(specs, kit.size_counts(specs), cost_mult=process.kit_cost_mult(conn))
-    insured = plan.insured_cost_usd if port and not plan.missing else None
+    plan = kit.plan(specs, catalog_costs.COMPUTE_BOM, cost_mult=process.kit_cost_mult(conn))
+    insured = catalog_costs.kit_quote(conn, home) if port and not plan.missing else None
     market = store.latest_market(conn, "macro")
-    curve = _curve(market[1], "orbital_compute") if market else None
-    measured = bool(curve and _positive(curve.get("q_cap")) and isinstance(curve.get("q_world"), (int, float))
-                    and math.isfinite(curve["q_world"]) and curve["q_world"] >= 0)
+    inp = process.payback_inputs(conn, tick)
+    measured = payback.valid_market(tick, inp)
     telemetry = conn.execute(text("""
         SELECT tick, cash_usd, credit_debt_usd FROM telemetry WHERE tick <= :tick
         ORDER BY tick DESC, stream_epoch DESC LIMIT 1
     """), {"tick": tick}).first()
-    committed, _, launch_active, _ = committed_budget(conn, float(policy_param(conn, "per_mission_cap_usd")))
+    mission_cap = float(policy_param(conn, "per_mission_cap_usd"))
+    committed, _, launch_active, _ = committed_budget(conn, mission_cap, exclude_mission_id=exclude_mission_id)
     reserve = float(policy_param(conn, "reserve_floor_usd"))
     free = float(telemetry.cash_usd - telemetry.credit_debt_usd) - committed - reserve if telemetry else None
     if free is not None:
-        free -= _outstanding_delivery_cost(conn)
+        free -= outstanding_delivery_cost(conn)
+        if not reinvestment.finite(free) or telemetry.credit_debt_usd < 0:
+            free = None
     envs = _released_envelopes(conn)
     flight = {env["destination_node"]: (ref, env) for ref, env in reversed(envs["flight"])
               if env.get("spaceport_id") == home and home and env.get("blueprint_id") == STARTER_BLUEPRINT
+              and reinvestment.finite(env.get("launch_azimuth_deg")) and -360 < env["launch_azimuth_deg"] < 360
               and isinstance(env.get("destination_node"), str) and _positive(env.get("payload_mass_t_max"))
               and plan.mass_t is not None and env["payload_mass_t_max"] + 1e-8 >= plan.mass_t}
     site = {env["destination_node"]: ref for ref, env in reversed(envs["site"])
@@ -104,29 +115,61 @@ def compute_options(conn: Connection) -> list[dict]:
             and isinstance(env.get("destination_node"), str)
             and _positive(env.get("payload_mass_t_max")) and plan.mass_t is not None
             and env["payload_mass_t_max"] + 1e-8 >= plan.mass_t}
-    quote_row = conn.execute(text("""
-        SELECT tick, inputs_json FROM payback_rows WHERE option_key = 'starter_reflight' AND tick <= :tick
-        ORDER BY tick DESC, row_id DESC LIMIT 1
-    """), {"tick": tick}).first()
-    quote = _object(quote_row.inputs_json).get("launch_quote", {}) if quote_row else {}
+    quote_rows = conn.execute(text("""
+        SELECT tick, inputs_json FROM payback_rows WHERE option_key = 'starter_reflight' AND tick BETWEEN :lo AND :tick
+          AND inputs_json LIKE '%"launch_quote"%' ORDER BY tick DESC, row_id DESC
+    """), {"tick": tick, "lo": tick - max_age}).all()
     estimate = _fuel_estimate(conn, port)
-    old_supply = sum(process.payback_inputs(conn, tick).cluster_duties or []) * payback.CLUSTER_PFLOPS
-    coverage = payback.pass_fraction(1)
+    prior = conn.execute(text("""SELECT params_json FROM missions WHERE workflow='launch_mission'
+        AND canary=0 AND state IN ('OPERATING','COMPLETE','FAILED')"""))
+    repeat = inp.our_clusters or any(_object(raw).get("payload_kind") == "compute_kit" for raw, in prior)
+    calibrated = conn.execute(text("SELECT 1 FROM twin_calibrations WHERE verdict='locked' LIMIT 1")).scalar()
+    starter = _starter(conn, home, tick)
+    catalog_tick = store.catalog_section(conn, "tick")
+    nodes = store.catalog_section(conn, "nodes") or []
+    risks = {n.get("id"): n.get("collision_risk_pct") for n in
+             (nodes.values() if isinstance(nodes, dict) else nodes) if isinstance(n, dict)}
+    crowding = reinvestment.recent_crowding(conn, tick)
+    realized = reinvestment.realized_rate(conn, tick, process.compute_assets(conn, tick)) if repeat else None
     options = []
     for node in {FIRST_DESTINATION, *flight}:
-        matching_quote = _matching_quote(conn, quote, quote_row, node, home, tick, max_age)
+        matching_quote = {}
+        for quote_row in quote_rows:
+            quote = _object(quote_row.inputs_json).get("launch_quote", {})
+            if isinstance(quote, dict) and quote.get("destination_node") == node:
+                matching_quote = _matching_quote(conn, quote, quote_row, node, home, tick, max_age)
+                break
         costs = dict(matching_quote) if matching_quote else {"fuel_usd": estimate, "vehicle_usd": None, "fees_usd": None}
+        if matching_quote and estimate:
+            costs["fuel_usd"] = max(estimate, costs["fuel_usd"])
         costs["insured_kit_usd"] = insured
         total = sum(costs.values()) if all(v is not None for v in costs.values()) else None
         revenue = None
+        duty = payback.GEO_DUTY if node == "geo_ring" else payback.LEO_DUTY
         if measured:
-            duty = payback.GEO_DUTY if node == "geo_ring" else payback.LEO_DUTY
-            rivals = max(0.0, curve["q_world"] - old_supply * coverage)
-            before = old_supply * coverage
-            after = before + duty * payback.CLUSTER_PFLOPS * coverage
-            revenue = (after * payback.export_price_compute(rivals + after, curve["q_cap"])
-                       - before * payback.export_price_compute(rivals + before, curve["q_cap"]))
+            revenue = payback.marginal_compute(inp, duty)
         reasons = []
+        risk = risks.get(node)
+        if type(catalog_tick) is not int or not _fresh(catalog_tick, tick, max_age) or not estimate:
+            reasons.append("fresh catalog and local fuel prices required")
+        if not reinvestment.finite(risk) or not 0 <= risk < 100:
+            reasons.append("destination collision indicator missing or at maximum")
+        if matching_quote and not costs["vehicle_usd"] and not starter:
+            reasons.append("zero vehicle cost requires a verified empty starter at the port")
+        if repeat:
+            if not _positive(realized) or not _positive(inp.observed_compute_per_tick) or not inp.coverage:
+                reasons.append("verify 50 ticks of healthy compute and positive net cash before repeating")
+            elif revenue is not None:
+                revenue = min(revenue, inp.observed_compute_per_tick / inp.our_clusters)
+            if not matching_quote or not matching_quote.get("vehicle_usd"):
+                reasons.append("verify replacement vehicle cost before repeating")
+        stress = reinvestment.downside(tick, inp, duty, total, crowding, realized)
+        if crowding is None:
+            reasons.append("at least 30 ticks of recent compute prices required")
+        if total is not None and not _positive(stress["downside_net_usd"]):
+            reasons.append("downside revenue must cover 110% of costs within the recovery window")
+        if not calibrated:
+            reasons.append("locked calibration required before spending")
         if node not in flight or node not in site:
             reasons.append("released flight and site envelopes must cover this kit and destination")
         if not (measured and _fresh(market[0], tick, max_age)) or not _fresh(
@@ -136,18 +179,23 @@ def compute_options(conn: Connection) -> list[dict]:
             reasons.append("fresh complete launch quote and insured kit cost required")
         if not _fresh(telemetry.tick if telemetry else None, tick, max_age) or free is None:
             reasons.append("fresh cash and debt required")
-        elif (total is not None and (total > free or total > float(policy_param(conn, "per_mission_cap_usd")))
+        elif (total is not None and (total * reinvestment.COST_BUFFER > min(free, mission_cap))
               or insured is not None and insured > 0.4 * float(telemetry.cash_usd)):
             reasons.append("insufficient cash above reserve or mission cap")
         if launch_active or policy_param(conn, "halt"):
             reasons.append("active launch or halt")
         if not revenue or revenue <= 0:
             reasons.append("positive marginal revenue required")
+        scenario = (reinvestment.starter_scenario(tick, inp, estimate, crowding)
+                    if not repeat and node == FIRST_DESTINATION else None)
         options.append({
-            "lane": "b_compute", "destination_node": node, "kit_blueprint_id": KIT_BLUEPRINT,
+            "starter_scenario": scenario,
+            "lane": "b_compute", "destination_node": node, "spaceport_id": home,
+            "launch_azimuth_deg": flight[node][1].get("launch_azimuth_deg") if node in flight else None, "kit_blueprint_id": KIT_BLUEPRINT,
             "flight_program_hash": flight[node][0] if node in flight else None, "site_program_hash": site.get(node),
             "as_of_tick": tick, "market_age_ticks": tick - market[0] if market else None,
             "costs": costs, "cost_usd": total, "launch_cost_source": quote["source"] if matching_quote else "estimate",
+            **stress, "collision_risk_pct": risk, "vehicle_assembly_id": starter,
             "expected_revenue_per_tick_usd": revenue,
             "payback_ticks": payback.payback(total, revenue) if total is not None and revenue else None,
             "free_cash_usd": free, "eligible": not reasons, "hold_reasons": reasons,
@@ -164,19 +212,45 @@ def _matching_quote(conn, quote, row, node, home, tick, max_age) -> dict:
             or not str(quote.get("source", "")).startswith("receipt:")):
         return {}
     parts = quote["source"].split(":")
-    if len(parts) != 3 or not all(value.isdecimal() for value in parts[1:]):
+    if len(parts) != 3 or not all(value.isascii() and value.isdecimal() and len(value) <= 18 for value in parts[1:]):
         return {}
-    if not conn.execute(text("""
-        SELECT 1 FROM receipts WHERE stream_epoch = :epoch AND seq = :seq AND ok = 1 AND tick <= :tick
-    """), {"epoch": int(parts[1]), "seq": int(parts[2]), "tick": tick}).scalar():
+    receipt = conn.execute(text("""
+        SELECT a.kind, a.subject_id, a.receipt_ok, a.action_index, b.actions_json FROM receipts r JOIN batch_actions a
+          ON r.stream_epoch=a.receipt_epoch AND r.seq=a.receipt_seq
+        JOIN batches b ON b.batch_id=a.batch_id AND b.canary=0 AND b.step='fuel' AND b.status='confirmed'
+        WHERE r.stream_epoch=:epoch AND r.seq=:seq AND r.ok=1 AND r.tick BETWEEN :lo AND :tick
+    """), {"epoch": int(parts[1]), "seq": int(parts[2]), "lo": tick - max_age, "tick": row.tick}).first()
+    if not receipt or receipt.kind != "spot_trade" or receipt.subject_id not in STARTER_FUEL_T:
+        return {}
+    try:
+        action = json.loads(receipt.actions_json)[receipt.action_index]
+        if (not receipt.receipt_ok or action.get("kind") != "spot_trade" or action.get("node_id") not in (home, "earth")
+                or not _positive(action.get("delta_tonnes")) or action.get("commodity") != receipt.subject_id):
+            return {}
+    except (IndexError, KeyError, ValueError, TypeError, AttributeError):
         return {}
     keys = ("fuel_usd", "vehicle_usd", "fees_usd")
     if any(not (_positive(quote.get(key)) or type(quote.get(key)) in (float, int) and quote[key] == 0) for key in keys):
         return {}
+    if not quote["fuel_usd"]:
+        return {}
     return {key: float(quote[key]) for key in keys}
 
 
-def _outstanding_delivery_cost(conn: Connection) -> float:
-    return sum(float(_object(raw).get("delivery_cost_usd") or 0) for raw, in conn.execute(text("""
-        SELECT obligation_json FROM commitments WHERE source = 'rfp' AND status IN ('open', 'at_risk')
-    """)))
+def record_quote(conn, receipt, destination, fuel, vehicle, fees):
+    """Store an operator-supplied total against a matched fuel purchase. No dispatch or approval."""
+    tick = max(store.latest_tick(conn) or 0, conn.execute(text(
+        "SELECT last_tick FROM stream_cursor WHERE id=1")).scalar() or 0)
+    max_age = int(policy_param(conn, "stale_data_ticks") or 10)
+    at = conn.execute(text("SELECT max(tick) FROM world_snapshots WHERE source='whoami'")).scalar()
+    home = (store.whoami_at_or_before(conn, tick) or {}).get("home_spaceport_id")
+    quote = {"source": receipt, "spaceport_id": home, "destination_node": destination, "fuel_usd": fuel,
+             "vehicle_usd": vehicle, "fees_usd": fees}
+    if not home or not destination or not _fresh(at, tick, max_age) or not _matching_quote(
+            conn, quote, SimpleNamespace(tick=tick), destination, home, tick, max_age):
+        return None
+    from ..common.db import new_id, now_ms
+    store.insert_payback_rows(conn, [{"row_id": new_id("quote", now_ms()), "tick": tick,
+        "option_key": "starter_reflight", "lane": "a_launch", "capex_usd": fuel + vehicle + fees,
+        "revenue_per_tick_usd": 0, "payback_ticks": None, "inputs_json": json.dumps({"launch_quote": quote})}])
+    return quote

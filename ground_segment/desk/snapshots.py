@@ -7,6 +7,7 @@ Lookups marked CONFIRM are best guesses from the portal text.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 
@@ -83,7 +84,7 @@ def orderbook(payload: dict) -> tuple[list[RestingOrder], list[Trade]]:
         node_id=o.get("node_id", payload.get("node_id", "")),
         commodity=o.get("commodity", payload.get("commodity", "")),
         side=o["side"], limit_price=float(_f(o, "limit_price", "price")),
-        quantity=float(_f(o, "quantity", "remaining", "quantity_t", default=0.0)),
+        quantity=float(_f(o, "remaining_qty", "remaining", "quantity", "quantity_t", default=0.0)),
         company_id=o.get("company_id"),
     ) for o in raw_orders]
     trades = [Trade(
@@ -93,7 +94,7 @@ def orderbook(payload: dict) -> tuple[list[RestingOrder], list[Trade]]:
         price=float(_f(t, "price", "clearing_price")),
         quantity=float(_f(t, "quantity", "volume", default=0.0)),
     ) for t in payload.get("recent_trades", [])]
-    return orders, trades
+    return [o for o in orders if o.quantity > 0], trades
 
 
 def rfps(payload: dict) -> list[Rfp]:
@@ -130,10 +131,11 @@ def macro(payload: dict) -> dict[str, MacroCurve]:
         c = curves.get(name) if isinstance(curves, dict) else None
         if c:
             q_cap = _f(c, "demand_capacity", "q_cap", "Q_cap")
-            if q_cap is None:
+            q_world = _f(c, "tick_world_supply", "q_world", "Q_world")
+            if (not all(type(v) in (float, int) and math.isfinite(v) for v in (q_world, q_cap))
+                    or q_cap <= 0 or q_world < 0):
                 continue
-            out[name] = MacroCurve(name, float(_f(c, "tick_world_supply", "q_world", "Q_world", default=0.0)),
-                                   float(q_cap), _f(c, "clearing_price_usd", "price", "p"))
+            out[name] = MacroCurve(name, q_world, q_cap, _f(c, "clearing_price_usd", "price", "p"))
     return out
 
 

@@ -97,15 +97,49 @@ def start_experiment(conn: Connection, row: dict) -> None:
         ON CONFLICT (experiment_id) DO NOTHING"""), row)
 
 
-def finish_experiment(conn: Connection, experiment_id: str, end_tick: int, nev_after: float, verdict: str) -> None:
+def finish_experiment(conn: Connection, experiment_id: str, end_tick: int, nev_after: float, verdict: str, *,
+                      delta: float | None) -> None:
     conn.execute(text("""
         UPDATE nev_experiments
-        SET end_tick = :end_tick, nev_after_usd = :nev_after, delta_usd = :nev_after - nev_before_usd,
+        SET end_tick = :end_tick, nev_after_usd = :nev_after, delta_usd = :delta,
             verdict = :verdict
         WHERE experiment_id = :id AND end_tick IS NULL"""),
-        {"end_tick": end_tick, "nev_after": nev_after, "verdict": verdict, "id": experiment_id})
+        {"end_tick": end_tick, "nev_after": nev_after, "verdict": verdict, "id": experiment_id, "delta": delta})
 
 
 def open_experiments(conn: Connection) -> list[dict]:
     rows = conn.execute(text("SELECT * FROM nev_experiments WHERE end_tick IS NULL ORDER BY start_tick"))
     return [dict(r) for r in rows.mappings()]
+
+
+def counter_growth(conn, start, end):
+    """Deltas across two distinct telemetry ticks in one stream. Reject resets or missing counters."""
+    rows = conn.execute(text("""
+        SELECT stream_epoch, tick, orbital_compute_revenue_usd, beamed_power_revenue_usd FROM telemetry
+        WHERE tick IN (:start, :end) ORDER BY tick"""), {"start": start, "end": end}).all()
+    if len(rows) != 2 or rows[0][0] != rows[1][0] or any(None in row for row in rows):
+        return None
+    changes = tuple(rows[1][k] - rows[0][k] for k in (2, 3))
+    return changes if min(changes) >= 0 else None
+
+
+def current_paybacks(conn, tick, max_age=10):
+    """One coherent planning generation, checked against the timestamp of its actual market inputs."""
+    rows = conn.execute(text("""
+        SELECT lane, option_key, capex_usd, revenue_per_tick_usd, payback_ticks, tick, inputs_json
+        FROM payback_rows WHERE tick = (SELECT max(tick) FROM payback_rows WHERE tick BETWEEN :lo AND :t
+            AND option_key LIKE 'second_pad_dish_n%') AND lane IN ('a_launch','b_compute','c_energy')
+        ORDER BY CASE WHEN payback_ticks IS NULL THEN 1 ELSE 0 END, payback_ticks, option_key"""),
+        {"lo": tick - max_age, "t": tick}).mappings()
+    results = []
+    for row in rows:
+        d = dict(row)
+        inputs = _json(d.pop("inputs_json")) or {}
+        market = inputs.get("market_valid") or {}
+        at = str(market.get("source", "")).removeprefix("macro@")
+        if not market.get("value") or not at.isdecimal() or not (tick - max_age <= int(at) <= d["tick"]):
+            continue
+        d["market_tick"] = int(at)
+        d["scenario"] = {k: v.get("value") for k, v in inputs.items() if isinstance(v, dict)}
+        results.append(d)
+    return results

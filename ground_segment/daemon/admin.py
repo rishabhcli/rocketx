@@ -6,6 +6,7 @@ Humans never write tables directly: tools/admin.py calls this localhost-only rou
 from __future__ import annotations
 
 import logging
+import math
 import os
 
 from fastapi import APIRouter, FastAPI, HTTPException
@@ -17,8 +18,8 @@ from ground_segment.common import db
 
 log = logging.getLogger("daemon.admin")
 
-MISSION_KINDS = ("orbit_demo", "compute_sat")
-PAYLOADS = ("none", "compute_kit")
+MISSION_KINDS = ("orbit_demo", "compute_sat", "power_sat")
+PAYLOADS = ("none", "compute_kit", "power_kit")
 TERMINAL = ("COMPLETE", "FAILED", "OPERATING", "CANCELLED")
 DROP_KIT_STATES = ("PLANNED", "BUILT", "FUELED")   # the reducer drops kits before UPLOADED
 
@@ -62,6 +63,15 @@ def policy_set(conn: Connection, name: str, value: float) -> dict:
     row = conn.execute(text("SELECT min_value, max_value FROM policy_params WHERE param_name = :n"),
                        {"n": name}).first()
     if row is None:
+        if name == "autonomy_level":
+            value = float(value)
+            if not 0.0 <= value <= 2.0:
+                raise AdminError(f"{name} must be in [0.0, 2.0], got {value}")
+            conn.execute(text("""INSERT INTO policy_params (param_name, param_value, min_value, max_value, set_by,
+                                 directive_id, updated_ms) VALUES ('autonomy_level', :v, 0, 2, 'human', NULL, :t)"""),
+                         {"v": value, "t": db.now_ms()})
+            log.info("policy_set name=%s value=%s", name, value)
+            return {"param_name": name, "param_value": value}
         raise AdminError(f"unknown policy param {name!r}")
     lo, hi = float(row[0]), float(row[1])
     value = float(value)
@@ -82,6 +92,7 @@ def halt(conn: Connection, on: bool) -> dict:
 def mission_start(conn: Connection, *, kind: str, dest: str, az: float, payload: str = "none",
                   kit_blueprint: str | None = None, kit_label: str | None = None,
                   vehicle_blueprint: str | None = None, spaceport: str | None = None,
+                  kit_cost_usd: float | None = None, vehicle_cost_usd: float | None = None,
                   company_name: str | None = None) -> dict:
     """A human launch request: missions row LM-H-<n>-0 in PLANNED (research/13 sections 1, 7.2, 8.2)."""
     if kind not in MISSION_KINDS:
@@ -93,11 +104,12 @@ def mission_start(conn: Connection, *, kind: str, dest: str, az: float, payload:
     az = float(az)
     if not -360.0 <= az <= 360.0:
         raise AdminError("--az must be degrees")
-    if payload == "compute_kit":
+    if payload in ("compute_kit", "power_kit"):
         if not kit_blueprint:
-            raise AdminError("--kit-blueprint is required with --payload compute_kit")
+            raise AdminError(f"--kit-blueprint is required with --payload {payload}")
         company = company_name or os.environ.get("COMPANY_NAME") or ""
-        kit_label = kit_label or (f"{company}-Compute-01" if company else None)
+        lane = "Power" if payload == "power_kit" else "Compute"
+        kit_label = kit_label or (f"{company}-{lane}-01" if company else None)
         if not kit_label:
             raise AdminError("--kit-label is required when COMPANY_NAME is not set")
         if len(kit_label) > 64:
@@ -110,10 +122,14 @@ def mission_start(conn: Connection, *, kind: str, dest: str, az: float, payload:
     tick = current_tick(conn)
     n = db.next_counter(conn, "H")
     mission_id = f"LM-H-{n}-0"
+    for value in (vehicle_cost_usd, kit_cost_usd):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise AdminError("build estimates must be finite positive numbers")
     params = {"mission_kind": kind, "payload_kind": payload, "destination_node": dest, "launch_azimuth_deg": az,
               "spaceport_id": spaceport, "vehicle_blueprint_id": vehicle_blueprint,
+              "kit_cost_usd": kit_cost_usd, "vehicle_cost_usd": vehicle_cost_usd,
               "max_spend_usd": float(cap) if cap is not None else None, "requested_by": "human"}
-    if payload == "compute_kit":
+    if payload in ("compute_kit", "power_kit"):
         params.update(kit_blueprint_id=kit_blueprint, kit_label=kit_label)
     t = db.now_ms()
     conn.execute(text("""
@@ -133,7 +149,7 @@ def drop_kit(conn: Connection, mission_id: str) -> dict:
         raise AdminError(f"{mission_id} not found")
     if row["workflow"] != "launch_mission":
         raise AdminError(f"{mission_id} is a {row['workflow']} mission")
-    if '"payload_kind":"compute_kit"' not in row["params_json"]:
+    if not any(f'"payload_kind":"{kind}"' in row["params_json"] for kind in ("compute_kit", "power_kit")):
         raise AdminError(f"{mission_id} carries no kit")
     if row["state"] not in DROP_KIT_STATES:
         raise AdminError(f"{mission_id} is {row['state']}: the kit can only be dropped before UPLOADED")
@@ -166,6 +182,8 @@ class MissionBody(BaseModel):
     kit_blueprint: str | None = None
     kit_label: str | None = None
     vehicle_blueprint: str | None = None
+    kit_cost_usd: float | None = None
+    vehicle_cost_usd: float | None = None
     spaceport: str | None = None
 
 

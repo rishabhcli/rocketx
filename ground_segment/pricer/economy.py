@@ -12,6 +12,10 @@ and is reported separately under `real_usd`.
 from __future__ import annotations
 
 import json
+from statistics import median
+
+from . import store
+from ..desk import snapshots
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -108,7 +112,7 @@ def _priorities(conn, options) -> list[dict]:
 
 def economy(conn: Connection, burn_window: int = 60) -> dict:
     s = _latest_sample(conn)
-    first = conn.execute(text("SELECT tick, nev_usd, cash_usd FROM nev_samples ORDER BY tick LIMIT 1")).first()
+    first = conn.execute(text("SELECT tick, nev_usd, cash_usd, debt_usd, compute_revenue_cum_usd, power_revenue_cum_usd FROM nev_samples ORDER BY tick LIMIT 1")).first()
     pol = {r[0]: r[1] for r in conn.execute(text("SELECT param_name, param_value FROM policy_params"))}
     reserve = float(pol.get("reserve_floor_usd", 600_000))
     tick = int(s["tick"]) if s else None
@@ -127,7 +131,9 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
             escrow_orders += px * (rem if rem is not None else q)
     escrow_bonds = 0.1 * float(_scalar(conn, "SELECT coalesce(sum(my_bid_usd), 0) FROM rfps "
                                              "WHERE status = 'open' AND my_bid_usd IS NOT NULL") or 0)
-    free = cash - debt - reserve - committed
+    from ..desk.inputs import outstanding_delivery_cost
+    delivery = outstanding_delivery_cost(conn)
+    free = cash - debt - reserve - committed - delivery
 
     # Burn and runway: cash change per tick over the window, revenue included (net burn)
     past = conn.execute(text("SELECT tick, cash_usd FROM nev_samples WHERE tick <= :t ORDER BY tick DESC LIMIT 1"),
@@ -142,23 +148,36 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     burn = None
     if past and tick is not None and tick > past[0]:
         burn = round((float(past[1]) - cash) / (tick - past[0]), 2)       # + = cash going down
-    runway = None if not burn or burn <= 0 else int(max(0.0, cash - reserve) / burn)
+    runway = None if not burn or burn <= 0 else int(max(0.0, free) / burn)
 
+    baseline = first or conn.execute(text("""SELECT tick, NULL, cash_usd, credit_debt_usd,
+        orbital_compute_revenue_usd, beamed_power_revenue_usd FROM telemetry ORDER BY tick LIMIT 1""")).first()
+    start = baseline[0] if baseline else 0
     # Metered spend we can attribute exactly (sim $), and real $ separately
-    hitl = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM stand_runs") or 0)
-    state_pulls = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM world_snapshots") or 0)
+    hitl = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM stand_runs WHERE created_tick>:t AND created_tick<=:end", t=start, end=tick) or 0)
+    state_pulls = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM world_snapshots WHERE tick>:t AND tick<=:end", t=start, end=tick) or 0)
     fees = float(_scalar(conn, "SELECT coalesce(sum(price_usd * quantity_t), 0) FROM fills "
-                               "WHERE our_side IN ('buy','sell')") or 0) * P2P_FEE
+                               "WHERE our_side IN ('buy','sell') AND tick>:t AND tick<=:end", t=start, end=tick) or 0) * P2P_FEE
     llm = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM agent_calls WHERE canary = 0") or 0)
     llm_hour = float(_scalar(conn, "SELECT coalesce(sum(cost_usd), 0) FROM agent_calls WHERE canary = 0 "
                                    "AND created_ms >= :t", t=now_ms() - 3_600_000) or 0)
     rev_cum = (float(s["compute_revenue_cum_usd"] or 0) + float(s["power_revenue_cum_usd"] or 0)) if s else 0.0
-    if first is None:     # no NEV samples yet: start of match from telemetry
-        f2 = conn.execute(text("SELECT tick, cash_usd FROM telemetry ORDER BY tick LIMIT 1")).first()
-        start_cash = float(f2[1]) if f2 else None
-    else:
-        start_cash = float(first[2])
-    cash_spent = (start_cash - cash + rev_cum) if (start_cash is not None and s) else 0.0
+    # Net of opening revenue counters and changes in debt. Escrow and asset conversions may remain.
+    cash_spent = (baseline[2] - cash + debt - baseline[3] + rev_cum - (baseline[4] or 0)
+                  - (baseline[5] or 0)) if baseline and s else 0.0
+    receipt_cost = 0
+    unpriced = []
+    for r in conn.execute(text("""
+            SELECT r.stream_epoch, r.seq, r.payload_json, a.kind FROM receipts r
+            JOIN batch_actions a ON a.receipt_epoch=r.stream_epoch AND a.receipt_seq=r.seq
+            WHERE r.tick>:lo AND r.tick<=:hi AND r.ok=1 AND a.kind IN ('build_assembly','spot_trade','build_earth_pad')
+            ORDER BY r.tick DESC"""), {"lo":start, "hi":tick}):
+        amount = (_j(r.payload_json) or {}).get("cost_usd")
+        if type(amount) in (float,int) and amount >= 0:
+            receipt_cost += amount
+        else:
+            unpriced.append(f"receipt:{r.stream_epoch}:{r.seq}")
+    residual = round(cash_spent - hitl - state_pulls - fees - receipt_cost, 2)
 
     # Resources: newest row per assembly
     fleet = []
@@ -179,22 +198,29 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
     desk_open = int(_scalar(conn, "SELECT count(*) FROM orders WHERE status IN ('open','resting','partially_filled')") or 0)
     desk_fills = int(_scalar(conn, "SELECT count(*) FROM fills WHERE our_side IN ('buy','sell')") or 0)
 
-    payback_rows = [dict(r) for r in conn.execute(text("""
-        SELECT p.lane, p.option_key, p.capex_usd, p.revenue_per_tick_usd, p.payback_ticks, p.tick FROM payback_rows p
-        JOIN (SELECT option_key, max(tick) AS mt FROM payback_rows GROUP BY option_key) m
-          ON p.option_key = m.option_key AND p.tick = m.mt ORDER BY p.lane, p.option_key""")).mappings()]
+    now = max(tick or 0, _scalar(conn, "SELECT last_tick FROM stream_cursor WHERE id=1") or 0)
+    max_age = int(pol.get("stale_data_ticks", 10))
+    payback_rows = store.current_paybacks(conn, now, max_age)
+    observed = _scalar(conn, "SELECT max(tick) FROM world_snapshots WHERE source='whoami' AND tick<=:t", t=now)
     experiments = [dict(r) for r in conn.execute(text(
         "SELECT experiment_id, start_tick, end_tick, delta_usd, verdict FROM nev_experiments ORDER BY experiment_id")
     ).mappings()]
 
+    for experiment in experiments:
+        if experiment["experiment_id"] == "NX-1":
+            experiment["opening_cash_minus_nev_usd"] = experiment.pop("delta_usd")
+            experiment["delta_usd"] = None
     from ..desk.inputs import load as load_desk
     from .opportunities import compute_options
 
     desk_inputs = load_desk(conn)
     options = compute_options(conn)
+    from .priorities import pad_case
     return {
         "tick": tick, "generated_ms": now_ms(),
         "money": {
+            "nev_as_of_tick": observed, "nev_stale": observed is None or now-observed > max_age,
+            "rfp_delivery_reserved_usd": delivery,
             "nev_usd": nev, "nev_source": nev_source, "cash_usd": cash, "debt_usd": debt,
             "nev_start_usd": float(first[1]) if first else None,
             "nev_change_usd": round(nev - float(first[1]), 2) if first and nev is not None else None,
@@ -209,7 +235,9 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
         "revenue": {"per_tick_by_lane": _lane_rates(conn, 1), "avg_30_ticks_by_lane": _lane_rates(conn, 30),
                     "cum_usd": round(rev_cum, 2)},
         "spend": {"cash_spent_total_usd": round(cash_spent, 2), "hitl_usd": hitl, "state_pull_overage_usd": state_pulls,
-                  "p2p_fees_usd": round(fees, 2), "other_usd": round(cash_spent - hitl - state_pulls - fees, 2)},
+                  "p2p_fees_usd": round(fees, 2), "other_usd": residual, "unreconciled_usd": residual,
+                  "from_tick": start, "receipt_cost_usd": round(receipt_cost, 2),
+                  "unpriced_receipts": unpriced[:20], "unpriced_count": len(unpriced)},
         "real_usd": {"llm_total_usd": round(llm, 2), "llm_last_hour_usd": round(llm_hour, 2)},
         "resources": {"fleet": fleet, "totals": {
             "assemblies": len(fleet), "alive": sum(1 for f in fleet if f["alive"]),
@@ -222,6 +250,35 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
                  "pnl_usd": None if desk_inputs.book.pnl_blind else round(desk_inputs.book.desk_pnl_usd, 2)},
         "payback": payback_rows, "nev_experiments": experiments,
         "priorities": _priorities(conn, options),
-        "compute_opportunities": options,
+        "compute_opportunities": options, "second_dish": pad_case(conn, now),
+        "market_watch": _watch(conn, now, max_age, desk_inputs.config.license_floor_usd),
         "series": {"nev": _series(conn, "nev_usd"), "cash": _series(conn, "cash_usd")},
     }
+
+
+def _watch(conn, tick, max_age, license_floor):
+    """Quotes describe asks, never guaranteed proceeds. Missing feeds stay visibly unknown."""
+    watch = {"speculative_budget_usd": 0, "license_floor_usd": license_floor, "ages": {}}
+    for source in ("orderbook", "rfps", "p2p_listings", "macro"):
+        snap = store.latest_market(conn, source)
+        age = tick - snap[0] if snap else None
+        watch["ages"][source] = age
+        if age is None or not 0 <= age <= max_age:
+            continue
+        payload = snap[1]
+        try:
+            if source == "orderbook" and ("orders" in payload or "bids" in payload or "asks" in payload):
+                orders, trades = snapshots.orderbook(payload)
+                watch.update(bids=sum(o.side == "buy" for o in orders), asks=sum(o.side == "sell" for o in orders),
+                             recent_trades=len(trades))
+            if source == "rfps" and "rfps" in payload:
+                requests = snapshots.rfps(payload)
+                watch.update(rfps_seen=len(requests), bid_windows_open=sum(
+                    r.status == "open" and r.bid_deadline_tick >= tick + 5 and r.my_bid is None for r in requests))
+            if source == "p2p_listings" and "listings" in payload:
+                asks = [a.unit_price for a in snapshots.listings(payload) if a.service_kind == "software_license"]
+                watch.update(license_asks=len(asks), license_asks_at_floor=sum(p >= license_floor for p in asks),
+                             license_median_ask_usd=median(asks) if asks else None)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return watch

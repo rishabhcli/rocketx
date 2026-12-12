@@ -78,6 +78,8 @@ class Sim:
                              "fuel_t": 0.0, "power_ratio": 1.0, "bus_temp_k": 296.0, "has_fault": False}]}
         if self.revenue is not None:
             d["orbital_compute_revenue_usd"] = self.revenue
+            d["assemblies"].append({"assembly_id": "asm-kit", "label": KIT, "node_id": "sso_polar",
+                                    "health": 1.0, "alive": True, "link_tier": "high_gain_pass"})
         self.packet("telemetry_pulse", d)
 
     def next_tick(self, **kw):
@@ -147,7 +149,7 @@ def start(engine, kit=False):
     with engine.begin() as c:
         if kit:
             return mission_start(c, kind="compute_sat", dest="sso_polar", az=-15.0, spaceport=PAD,
-                                 payload="compute_kit", kit_blueprint="bp-kit-1", kit_label=KIT)["mission_id"]
+                                 payload="compute_kit", kit_cost_usd=199962, kit_blueprint="bp-kit-1", kit_label=KIT)["mission_id"]
         return mission_start(c, kind="orbit_demo", dest="sso_polar", az=-15.0, spaceport=PAD)["mission_id"]
 
 

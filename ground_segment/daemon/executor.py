@@ -9,14 +9,14 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
-from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_inputs, qualify_program, stands
+from ground_segment.daemon import capex, dispatcher, investment, launch_mission, policy, qualify_inputs, qualify_program, stands
 from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, Note, SqlWorkflows,
                                             StandRequest, batch_view, params_of)
 
 log = logging.getLogger("daemon.executor")
 from ground_segment.daemon import launch_flight  # noqa: E402  CP5: launch facts and the GO poll's writes
 
-REDUCERS = {"launch_mission": launch_mission.advance, "qualify_program": qualify_program.advance}
+REDUCERS = {"capex": capex.advance, "launch_mission": launch_mission.advance, "qualify_program": qualify_program.advance}
 
 
 def _programs(conn: Connection) -> list[dict]:
@@ -40,10 +40,30 @@ def _flight_fits(p: dict, params: dict) -> bool:
 
 def mission_world(conn: Connection, base: dict, mission: dict, params: dict, programs: list[dict]) -> dict:
     """The policy world plus the facts this mission's reducer needs. DB reads only."""
+    from ground_segment.desk.inputs import mission_commitment
     w = dict(base)
-    has_kit = params.get("payload_kind") == "compute_kit" and not params.get("kit_dropped")
+    # Cash is net of other commitments. A mission can use its own allocation exactly once.
+    own, _ = mission_commitment(params, base.get("per_mission_cap_usd", 1500000))
+    w["reserved_usd"] = max(0, base.get("reserved_usd", 0) - own)
+    if mission["workflow"] == "capex":
+        return capex.facts(conn, w, mission, params)
+    auto = investment.automated(mission, params)
+    if auto and mission["state"] in ("PLANNED", "BUILT"):
+        w["investment_hold"] = investment.hold_reason(conn, mission, params, w["tick"])
+    has_kit = params.get("payload_kind") in ("compute_kit", "power_kit") and not params.get("kit_dropped")
     flights = [p for p in programs if _flight_fits(p, params)]
-    sites = [p for p in programs if p["mode"] == "site"]
+    sites = [p for p in programs if p["mode"] == "site"
+             and p["envelope"].get("blueprint_id") in (None, params.get("kit_blueprint_id"))
+             and p["envelope"].get("destination_node") in (None, params.get("destination_node"))]
+    if auto:
+        flights = [p for p in flights if p["hash"] == params.get("flight_program_hash")]
+        sites = [p for p in sites if p["hash"] == params.get("site_program_hash")]
+    if has_kit and mission["state"] == "PLANNED":
+        from ground_segment.pricer.costs import COMPUTE_BLUEPRINT, kit_quote
+        if params.get("payload_kind") == "compute_kit" and params.get("kit_blueprint_id") == COMPUTE_BLUEPRINT:
+            w["kit_cost_usd"] = kit_quote(conn, params.get("spaceport_id"))
+        if params.get("payload_kind") == "power_kit":
+            sites = [p for p in sites if p["envelope"].get("blueprint_id") == params.get("kit_blueprint_id")]
     w["flight_program_ok"] = any(p["status"] in ("released", "qualifying") for p in flights)
     w["site_program_ok"] = any(p["status"] in ("released", "qualifying") for p in sites)
     # Kit defaults for a mission whose directive had no kit fields: the site program's envelope names the kit
@@ -62,20 +82,34 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
     w["unreleased_programs"] = unreleased
 
     vehicle = params.get("vehicle_assembly_id")
-    if not vehicle and params.get("spaceport_id"):
+    if not auto and not vehicle and params.get("spaceport_id"):
         row = conn.execute(text("""
             SELECT t.assembly_id FROM assembly_telemetry t
             JOIN (SELECT assembly_id, max(tick) AS tick FROM assembly_telemetry GROUP BY assembly_id) m
               ON m.assembly_id = t.assembly_id AND m.tick = t.tick
             WHERE t.node_id = :sp AND (t.in_transit = 0 OR t.in_transit IS NULL)
-              AND (t.label IS NULL OR t.label <> :kit)
-            ORDER BY t.assembly_id LIMIT 1"""), {"sp": params["spaceport_id"], "kit": params.get("kit_label") or ""}).first()
+              AND (t.label IS NULL OR t.label <> :kit) AND (t.alive IS NULL OR t.alive=1)
+              AND (t.health IS NULL OR t.health>0.05) AND (t.blueprint_id IS NULL OR t.blueprint_id=:bp)
+            ORDER BY CASE WHEN t.blueprint_id=:bp THEN 0 ELSE 1 END, t.assembly_id LIMIT 1"""),
+            {"sp": params["spaceport_id"], "kit": params.get("kit_label") or "",
+             "bp": params.get("vehicle_blueprint_id") or "bp_starter_lifter_mk1"}).first()
         vehicle = row[0] if row else None
     w["vehicle_assembly_id"] = vehicle
+    if mission["state"] == "BUILT" and vehicle:
+        from ground_segment.desk.inputs import _inventories
+        tick = w["tick"]
+        port = params.get("spaceport_id") or w.get("home_spaceport_id")
+        inventory = _inventories(conn, tick, int(w.get("stale_data_ticks", 10)))
+        w["fuel_on_hand"] = {commodity: amount for (node, commodity), amount in inventory.items()
+                             if node == port or (node == "earth" and port == w.get("home_spaceport_id"))}
+        tank = conn.execute(text("""SELECT fuel_t FROM assembly_telemetry WHERE assembly_id=:id
+            AND tick BETWEEN :lo AND :t ORDER BY tick DESC LIMIT 1"""),
+            {"id": vehicle, "lo":tick - 1, "t":tick}).scalar()
+        w["tank_total_t"] = tank
     # One non-terminal launch_mission per vehicle: an older live mission owns the pad's vehicle.
     w["vehicle_busy"] = conn.execute(text("""
         SELECT 1 FROM missions WHERE workflow = 'launch_mission' AND canary = 0 AND mission_id <> :m
-          AND created_ms < :c AND state NOT IN ('COMPLETE', 'OPERATING', 'FAILED') LIMIT 1"""),
+          AND (created_ms < :c OR (created_ms = :c AND mission_id < :m)) AND state NOT IN ('COMPLETE', 'OPERATING', 'FAILED') LIMIT 1"""),
         {"m": mission["mission_id"], "c": mission["created_ms"]}).first() is not None
     launch_flight.add_world(conn, mission, params, w)          # FUELED onward (CP5)
     return w
@@ -174,6 +208,11 @@ class Executor:
                            "steps": [type(s).__name__ for s in steps]})
             n = len(self.stand_requests)
             self.apply(conn, m, params, world, steps, tick, fencing_token)
+            if "cash_usd" in base:
+                # Launch and pad spend is already inside its reservation in base. Only charge uncovered spend.
+                ordered = sum(s.est_cost_usd for s in steps if isinstance(s, Batch))
+                covered = max(0, base.get("reserved_usd", 0) - world.get("reserved_usd", 0))
+                base["cash_usd"] -= max(0, ordered - covered)
             for r in self.stand_requests[n:]:      # R4 and R8 see the stand runs requested earlier this tick
                 fee = stands.FEE_USD[r["kind"]]
                 base["stand_spend_last_hour_usd"] = base.get("stand_spend_last_hour_usd", 0.0) + fee

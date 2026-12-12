@@ -71,10 +71,12 @@ def mission_commitment(params: dict, per_mission_cap: float = DEFAULT_MISSION_CA
     return max(0.0, float(params["max_spend_usd"]) - spent), False
 
 
-def committed_budget(conn, per_mission_cap: float = DEFAULT_MISSION_CAP) -> tuple[float, int, bool, int]:
+def committed_budget(conn, per_mission_cap: float = DEFAULT_MISSION_CAP, *, exclude_mission_id=None) -> tuple[float, int, bool, int]:
     """(committed USD, unknown-budget missions, any active launch, OPERATING asset_care count)."""
     committed, unknown, active_launch, revenue_assets = 0.0, 0, False, 0
-    for wf, state, params in conn.execute(text("SELECT workflow, state, params_json FROM missions WHERE canary = 0")):
+    for mid, wf, state, params in conn.execute(text("SELECT mission_id, workflow, state, params_json FROM missions WHERE canary = 0")):
+        if mid == exclude_mission_id:
+            continue
         if wf == "asset_care" and state == "OPERATING":
             revenue_assets += 1
         if state in TERMINAL or wf not in ("launch_mission", "capex"):
@@ -85,6 +87,11 @@ def committed_budget(conn, per_mission_cap: float = DEFAULT_MISSION_CAP) -> tupl
         committed += amt
         unknown += was_unknown
     return committed, unknown, active_launch, revenue_assets
+
+
+def outstanding_delivery_cost(conn):
+    return sum(max(0, float((_j(raw) or {}).get("delivery_cost_usd") or 0)) for raw, in conn.execute(text("""
+        SELECT obligation_json FROM commitments WHERE source='rfp' AND status IN ('open','at_risk')""")))
 
 
 def fills_blind(conn) -> tuple[bool, str]:
@@ -139,12 +146,12 @@ def _orderbooks(payload: dict | None) -> dict[tuple[str, str], dict]:
     return out
 
 
-def _inventories(conn, tick: int, max_age: int) -> dict[tuple[str, str], float]:
+def _inventories(conn, tick: int, max_age: int, field="inventories") -> dict[tuple[str, str], float]:
     """(node, commodity) -> tonnes we hold, from the newest state/telemetry_full snapshot. [CONFIRM field]"""
     row = conn.execute(text("""SELECT payload_json FROM world_snapshots WHERE source IN ('state', 'telemetry_full', 'telemetry_compact')
                                AND tick BETWEEN :oldest AND :tick ORDER BY tick DESC, fetched_ms DESC LIMIT 1"""),
                        {"oldest": tick - max_age, "tick": tick}).first()
-    inv = (_j(row[0]) or {}).get("inventories") if row else None
+    inv = (_j(row[0]) or {}).get(field) if row else None
     out: dict[tuple[str, str], float] = {}
     if isinstance(inv, dict):
         for node, coms in inv.items():
@@ -303,15 +310,20 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
     custody = _inventories(conn, tick, max_age)
     if not custody:
         notes.append("no inventories snapshot: custody empty (sells blocked)")
-    exports = {k: v for k, v in custody.items() if k[1] in C.EXPORT_COMMODITIES and
-               (k[0] == "earth" or k[0].startswith("earth_"))}
+    # Only explicit, current provenance evidence counts. Unknown snapshot formats leave exports on hold.
+    proof = _inventories(conn, tick, max_age, "off_earth_provenance")
+    exports = {k: min(v, proof[k]) for k, v in custody.items() if k[1] in C.EXPORT_COMMODITIES
+               and (k[0] == "earth" or k[0].startswith("earth_")) and v > 0 and proof.get(k, 0) > 0}
+    if any(k[1] in C.EXPORT_COMMODITIES and v > exports.get(k, 0) for k, v in custody.items()):
+        notes.append("unverified off-Earth provenance: export withheld")
 
     bands = _bands(pol)
     rfp_costs = {}
     for key, inputs_json in conn.execute(text("""
             SELECT p.option_key, p.inputs_json FROM payback_rows p
             JOIN (SELECT option_key, max(tick) AS mt FROM payback_rows WHERE lane = 'e_rfp' GROUP BY option_key) m
-              ON p.option_key = m.option_key AND p.tick = m.mt""")):
+              ON p.option_key = m.option_key AND p.tick = m.mt WHERE p.lane='e_rfp'
+              AND p.tick BETWEEN :lo AND :t"""), {"lo": tick-max_age, "t": tick}):
         i = _j(inputs_json) or {}
         if key.startswith("rfp:") and "cost_usd" in i and "p_deliver" in i:
             val = lambda v: v["value"] if isinstance(v, dict) else v  # noqa: E731
@@ -340,6 +352,8 @@ def evaluate_tick(conn: Connection, *, our_company: str, match_end_tick: int,
     The deterministic inputs and batch keys let a restarted daemon evaluate the same tick again.
     """
     data = load(conn, our_company=our_company, match_end_tick=match_end_tick)
+    # No speculative buy budget in the running desk. Explicit mission supplies have their own check.
+    data.config.book_frac_by_stage = (0.0, 0.0, 0.0)
     if not rfp_fulfillment_ready:
         data.snapshots.rfps = None
     result = evaluate(data.snapshots, data.context, data.config, data.book,

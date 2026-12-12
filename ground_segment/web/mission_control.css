@@ -1,0 +1,327 @@
+/* Size the console from the available screen, never the number of packets. */
+:root {
+  color-scheme:dark;
+  --bg:#080b11; --panel:#11161f; --line:#252d3a; --muted:#9ba8bc;
+  --text:#f2f6ff; --blue:#78adff; --mint:#4fdcb1; --amber:#ffc268; --red:#ff818b;
+  --gap:clamp(12px,1.2vw,24px); --pad:clamp(16px,1.55vw,32px);
+  --edge:clamp(18px,2.15vw,52px);
+  font:clamp(13px,.98vw,17px)/1.4 Inter,system-ui,-apple-system,sans-serif;
+  font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box; min-width:0; min-height:0}
+body {margin:0; height:100vh; height:100dvh; display:grid; grid-template-rows:auto 1fr auto;
+  background:var(--bg); color:var(--text); -webkit-font-smoothing:antialiased}
+button,select {color:inherit; font:inherit; border:0; background:none; padding:0; cursor:pointer}
+button {display:inline-flex; align-items:center; justify-content:center; gap:.55em; transition:color .16s,background .16s}
+button:disabled {opacity:.35; cursor:default}
+button:not(:disabled):hover,button:not(:disabled):hover .icon {color:var(--blue)}
+:focus-visible {outline:2px solid var(--blue); outline-offset:-2px; border-radius:4px}
+[hidden]{display:none!important}
+h1,h2 {margin:0; font-weight:600; letter-spacing:-.028em}
+h2,h2 button,.heading {display:flex; align-items:center; gap:.6em; font-size:1.15rem; line-height:1.5}
+h2 button {font-size:inherit; letter-spacing:inherit; flex:1; text-align:left; justify-content:flex-start}
+.icon {width:1.3em; height:1.3em; flex:none; display:inline-block; vertical-align:middle; fill:none;
+  stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round}
+h2 .icon {color:var(--blue)}
+[data-icon="out"] {margin-left:auto; color:var(--muted)!important; width:1.05em}
+h2 button:hover [data-icon="out"] {color:var(--blue)!important}
+.dim,.legend,#delta {color:var(--muted); font-size:.94rem}
+.good {color:var(--mint)!important}
+.bad {color:var(--red)!important}
+.warn {color:var(--amber)!important}
+.info {color:var(--blue)!important}
+.badge {display:inline-flex; gap:.5em; align-items:center; padding:.25em .7em; font-size:.86rem;
+  font-weight:550; line-height:1.5; border-radius:6px; white-space:nowrap; color:#b2bed1;
+  background:color-mix(in srgb,currentColor 10%,transparent)}
+.cut,.badge {overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+header,footer {display:flex; align-items:center; gap:1.5rem; padding:0 var(--edge); background:#0c1017}
+header {height:clamp(60px,8.4vh,90px); border-bottom:1px solid var(--line)}
+.brand {display:flex; align-items:center; gap:.45rem; letter-spacing:-.075em; font-size:1.64rem}
+.brand svg {width:1.7em}
+.brand strong {font-weight:700}
+.brand span {color:var(--blue)}
+h1 {font-size:1.18rem; border-left:1px solid #303745; padding-left:1.5rem; font-weight:500}
+#connection {border-radius:2em; padding:.34em .85em; color:var(--muted); flex-shrink:0}
+#connection i,.dot {display:inline-block; width:.58em; height:.58em; border-radius:100%; background:currentColor}
+#connection.good i {box-shadow:0 0 9px currentColor}
+.top-data,.top-data span,footer span {display:flex; align-items:center; gap:.5rem; white-space:nowrap}
+.top-data {margin-left:auto; gap:1.75rem; font-size:.93rem; color:var(--muted)}
+.top-data .icon,footer .icon {width:1.2em; color:#8594ae}
+.top-data b,footer b {font-weight:550; color:#dae3f1}
+.clock {padding-left:1.65rem; border-left:1px solid var(--line)}
+.icon-box {border:1px solid var(--line); border-radius:8px; width:2.65rem; height:2.65rem; color:var(--muted); flex:none}
+.icon-box:hover,.pager button:enabled:hover,#tabs button:hover {background:#1a2230}
+main {display:grid; padding:var(--gap) var(--edge); gap:var(--gap); grid-template-columns:39fr 32fr 29fr;
+  grid-template-rows:46fr 54fr; width:100%; max-width:2400px; margin:auto; height:100%}
+section,dialog {display:flex; flex-direction:column; background:var(--panel);
+  border:1px solid var(--line); border-radius:15px; padding:var(--pad); position:relative}
+.value {font-weight:600; font-size:clamp(27px,min(2.55vw,4.55vh),58px); line-height:1.16; letter-spacing:-.05em;
+  margin:clamp(10px,2vh,32px) 0 .15em; white-space:nowrap}
+#fleet {isolation:isolate; background:#080d1b; padding-bottom:0; overflow:hidden}
+#fleet::before {content:''; position:absolute; inset:0; z-index:-1;
+  background:linear-gradient(90deg,#080f1fe6,transparent 73%),linear-gradient(0deg,#0a1121 1%,transparent 43%),
+    url('orbit.webp') 66% 42%/cover no-repeat}
+#fleet h2 .icon {color:#b2ceff}
+.fleet-reading {margin:auto 0}
+#fleet-count {font-size:clamp(40px,min(4vw,7.1vh),78px); margin:0 0 .05em}
+#fleet-count small {color:#afbed3; font-size:.55em; font-weight:500}
+.fleet-reading .dim {color:#d4deee; font-size:1rem}
+#faults {display:flex; align-items:center; gap:.5em; margin-top:.85rem; font-weight:500; color:var(--muted); font-size:.92rem}
+.fleet-stats {display:grid; grid-template-columns:1.12fr .9fr 1fr; margin:0 calc(-1 * var(--pad));
+  padding:clamp(11px,2.1vh,32px) var(--pad); background:#101927a6; backdrop-filter:blur(14px); border-top:1px solid #ffffff20}
+.fleet-stats div + div {border-left:1px solid #ffffff25; padding-left:1.5vw}
+.fleet-stats span {display:flex; align-items:center; font-size:.92rem; color:#bbc8da; gap:.5em}
+.fleet-stats b {display:block; font-size:1.35rem; margin-top:.28em; font-weight:550; letter-spacing:-.03em; white-space:nowrap}
+.fleet-stats .icon {color:#8ebaff}
+.fleet-stats small {color:#b9c8de; font-size:.72em; font-weight:450}
+#chart {flex:1; position:relative; margin:1.3rem 0 .6rem; font-size:.8rem; color:var(--muted)}
+#plot {width:100%; height:100%; display:block; overflow:visible}
+#tooltip {position:absolute; top:0; background:#080d18f5; padding:.5em .8em; border:1px solid var(--line);
+  border-radius:6px; font-size:.9rem; box-shadow:0 4px 14px #0004; pointer-events:none}
+.chart-foot,.legend,.segments,.legend span {display:flex; gap:1rem; align-items:center}
+.chart-foot {justify-content:space-between; gap:.4rem}
+.legend {font-size:.85rem; gap:.95em}
+.legend span {gap:.5em}
+.legend span::before {content:''; width:.7em; height:.7em; border-radius:50%; background:var(--blue)}
+.legend span+span::before {background:var(--mint)}
+.segments {gap:2px; padding:3px; border:1px solid var(--line); border-radius:8px; background:#0c1017}
+.segments button {border-radius:5px; font-size:.85rem; padding:.38em .75em; color:var(--muted)}
+.segments button[aria-pressed=true] {color:#e2eeff; background:#263349; box-shadow:0 1px 2px #0002}
+.ledger,#checks {display:grid; grid-auto-rows:1fr; flex:1; margin-top:1.2rem}
+.ledger button,#checks button,.entry {justify-content:flex-start; gap:.75em; text-align:left; width:100%; font-size:1rem}
+.ledger button+button,#checks button+button,.entry+.entry {border-top:1px solid var(--line)}
+.ledger button {color:#b6c2d5}
+.ledger b,#checks .badge {margin-left:auto}
+.ledger b {font-weight:550; color:var(--text)}
+[data-icon="right"] {width:1.05em; color:#8290a6}
+[data-stale=true] .value,[data-stale=true] .fleet-stats,[data-stale=true] .list,[data-stale=true] #plot,
+[data-stale=true] #checks,[data-stale=true] .ledger,[data-stale=true] #delta,.stale {
+  filter:grayscale(1); color:var(--muted)!important; opacity:.86}
+#views {display:none}
+.heading {justify-content:space-between; flex:none}
+#active {margin-right:auto; font-size:.85rem}
+#tabs {display:flex; align-items:stretch; gap:clamp(10px,1.4vw,27px); border-bottom:1px solid var(--line); margin-top:.65rem; flex:none}
+#tabs button {font-size:.93rem; color:var(--muted); font-weight:500; height:clamp(34px,5vh,57px); white-space:nowrap;
+  gap:.34em; border-bottom:2px solid transparent; margin-bottom:-1px}
+#tabs button[aria-pressed=true] {color:var(--blue); border-color:var(--blue)}
+#pending:not(:empty) {background:#493722; color:var(--amber); padding:0 .42em; font-size:.88em; border-radius:5px}
+#pending:empty {display:none}
+.pager {display:flex; align-items:center; color:var(--muted); font-size:.83rem; gap:.25em; flex-shrink:0}
+.pager span {margin-right:.45em}
+.pager button {width:2.3em; height:2.3em; border:1px solid var(--line); border-radius:6px}
+.pager .icon {width:1.3em}
+.list {flex:1; display:grid; grid-auto-rows:minmax(0,1fr)}
+.entry {gap:1rem}
+.entry .stack {flex:1; display:grid; gap:.32em; font-weight:550}
+.sub {color:var(--muted); font-weight:400; font-size:.88rem}
+.steps {display:flex; gap:3px; width:27%}
+.steps i {height:5px; background:#303b4d; flex:1; border-radius:3px}
+.steps .reached {background:var(--blue)}
+.steps .complete {background:var(--mint)}
+.empty {display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.45em; text-align:center; color:var(--muted); font-size:.95rem}
+.empty strong {font-size:1.08rem; font-weight:550; color:#d1dbea}
+.empty .icon {width:2em; height:2em; stroke-width:1.45; color:var(--blue); margin-bottom:.25em}
+#events,#checks {margin-top:.8rem}
+#events .entry {position:relative; border:0; gap:.85em}
+.event-icon {display:grid; place-items:center; width:2.35em; height:2.35em; border-radius:50%; position:relative; color:#aac0e6;
+  background:color-mix(in srgb,currentColor 10%,var(--panel)); flex:none}
+.event-icon .icon {width:1.2em}
+#events .entry::before {content:''; position:absolute; left:1.15em; top:0; bottom:0; border-left:1px solid #2b3648}
+#events .entry:first-child::before {top:50%}
+#events .entry:last-child::before {bottom:50%}
+#events .stack {font-weight:500}
+#checks button>.icon:first-child {color:#96a9c4; width:1.22em}
+footer {height:clamp(40px,5.7vh,64px); font-size:.88rem; color:var(--muted); border-top:1px solid var(--line); gap:1.7em}
+#stream {gap:1em}
+#stream span+span {border-left:1px solid #303745; padding-left:1.35em}
+#sync {margin-left:auto}
+#refresh {height:100%; padding:0 .4em; margin-left:-.9em}
+#refresh.busy .icon {animation:turn .65s linear}
+@keyframes turn {to {transform:rotate(360deg)}}
+/* The inspector pages rows by their rendered height, including wrapped evidence. */
+dialog {width:min(620px,95vw); height:min(650px,90dvh); max-height:96dvh; padding:clamp(15px,2.2vw,30px);
+  color:var(--text); box-shadow:0 25px 120px #0009; overflow:visible}
+dialog:not([open]) {display:none}
+dialog::backdrop {background:#030610b8; backdrop-filter:blur(5px)}
+#options,.dialog-foot,#record-select {display:flex; gap:.7rem; flex:none; align-items:center; justify-content:space-between}
+#options {margin:1.1rem 0 .75rem; flex-wrap:wrap}
+#record-select {gap:.3em; flex:1.2 1 16rem}
+#record-select .icon-box {width:2.5rem; height:2.5rem}
+#topic {flex:1 1 12rem}
+select {padding:.6rem .7rem; flex:1; border:1px solid #323e51; border-radius:7px; background:#182130; text-overflow:ellipsis}
+#detail-rows {flex:1}
+.fact {display:flex; justify-content:space-between; align-items:baseline; gap:1em; padding:.76rem 0;
+  border-bottom:1px solid var(--line); color:#b1bed1; overflow-wrap:anywhere}
+.fact b {font-weight:500; text-align:right; color:var(--text); max-width:60%}
+.fact.note {display:block; line-height:1.6}
+.fact.note b {display:block; max-width:none; text-align:left; margin-top:.2em; white-space:pre-wrap; user-select:text}
+.dialog-foot {min-height:2.35rem; padding-top:.65rem; font-size:.9rem; color:var(--muted); gap:.5rem}
+@media(min-width:1100px) {
+  #records .entry:has(.steps) {display:grid; grid-template-columns:1fr 25% 8.6em auto; gap:.7em}
+  #records .steps {width:100%}
+  #records .badge {justify-self:end}
+}
+@media(max-width:1100px),(max-height:690px),(min-aspect-ratio:21/10) {
+  :root {--gap:10px; --pad:14px; --edge:14px; font-size:12.5px}
+  header {height:54px; gap:1rem}
+  .top-data {gap:1rem}
+  .clock,h1 {padding-left:1rem}
+  .entry,.ledger button,#checks button {gap:.55em}
+  .fleet-stats div+div {padding-left:.9vw}
+  .fleet-stats .icon {display:none}
+  #tabs {gap:.95em}
+  #tabs button {font-size:.87rem}
+  .value {margin-top:.7rem}
+  .legend {gap:.6em}
+  .segments button {padding:.3em .55em}
+  #chart {margin:1rem 0 .45rem}
+  footer {height:36px}
+}
+@media(min-width:801px) and (max-width:940px) {
+  :root {--pad:11px; --edge:10px; --gap:8px; font-size:12px}
+  main {grid-template-columns:37fr 33fr 30fr}
+  #tabs {justify-content:space-between; gap:0}
+  .steps,.clock .icon,#active {display:none}
+  .fleet-stats b {font-size:1.1rem}
+  .top-data {gap:.8rem}
+  #checks button {gap:.4em}
+  #checks .badge {padding:.25em .4em}
+}
+@media(max-width:800px) {
+  :root {font-size:13px; --pad:14px; --edge:12px; --gap:10px}
+  header {gap:.8rem}
+  .top-data .clock,#operations .heading h2,#activity .heading h2,#systems .heading,.cost {display:none}
+  main {grid-template-columns:1fr 1fr; grid-template-rows:26fr 36fr auto 38fr; row-gap:var(--gap)}
+  #fleet,#views,.lower {grid-column:1/-1}
+  #fleet::before {background-position:center,center,right 34%; background-size:cover,cover,auto 131%; background-color:#010311}
+  #fleet-count {font-size:2.45rem}
+  .fleet-stats {padding:8px var(--pad)}
+  .fleet-stats b {font-size:1.12rem; margin-top:0}
+  .fleet-stats div {display:flex; align-items:center; justify-content:space-around}
+  .fleet-stats .icon {display:inline-block}
+  #faults {position:absolute; left:30%; top:40%}
+  .fleet-reading .dim {font-size:.92rem}
+  .value {font-size:1.8rem}
+  .ledger,#checks,#events {margin-top:.4rem}
+  #views {display:flex; padding:3px}
+  #views button {flex:1; font-size:1rem; padding:.5em .25em}
+  .lower {display:none}
+  .lower.selected {display:flex}
+  .lower .heading {justify-content:end}
+  #tabs {justify-content:space-between; margin-top:0}
+  #tabs button {font-size:.95rem}
+  #activity .heading:has(.pager:empty) {display:none}
+  #checks {grid-template-columns:repeat(2,1fr); column-gap:1.5em}
+  #checks button:nth-child(2) {border:none}
+  .top-data {gap:.75rem}
+  #stream span+span {display:none}
+  footer {gap:1em}
+}
+@media(max-width:620px) {
+  :root {--gap:8px; --edge:9px; --pad:11px}
+  header {flex-wrap:wrap; height:74px; column-gap:.75em; row-gap:0; padding:6px var(--edge) 5px}
+  .brand {font-size:1.3rem; gap:.35em}
+  .brand svg {height:28px}
+  h1 {font-size:1.03rem; padding-left:.75em}
+  #connection {margin-left:auto; font-size:.8rem}
+  #fullscreen,.fleet-stats .icon,.steps {display:none}
+  .top-data {order:2; width:100%; justify-content:space-between; font-size:.83rem}
+  .top-data .clock {display:flex; border:none; padding:0}
+  .top-data span {gap:.32rem}
+  h2,.heading {font-size:1.03rem}
+  .value {font-size:clamp(17px,5.3vw,25px)}
+  #fleet::before {background-size:cover,cover,auto 101%; background-position:center,center,right top}
+  #faults {position:static; margin-top:.2em; font-size:.84rem}
+  .fleet-stats div {flex-direction:column; align-items:start}
+  .fleet-stats div+div {padding-left:.95rem}
+  .fleet-stats span {font-size:.8rem}
+  .fleet-stats b {font-size:1.02rem}
+  :is(#value-panel,#finance) h2 button {font-size:.96rem; gap:.2em}
+  :is(#value-panel,#finance) h2 .icon:first-child,.ledger .icon {display:none}
+  .ledger button {font-size:.86rem; gap:.25em}
+  #delta,.dim {font-size:.82rem}
+  #delta .context {display:none}
+  #chart {font-size:.74rem; margin:.65rem 0}
+  .chart-foot {flex-direction:column; gap:.6rem; align-items:stretch}
+  .legend {justify-content:center; gap:1rem; font-size:.8rem}
+  .segments button {flex:1; font-size:.8rem}
+  .entry {font-size:.94rem}
+  #checks {grid-template-columns:1fr; margin:0}
+  #checks button:nth-child(2) {border-top:1px solid var(--line)}
+  #stream {gap:.5em}
+  footer {font-size:.8rem; height:32px}
+  #refresh {margin-left:0}
+  dialog {width:96vw; max-width:96vw}
+}
+@media(max-width:800px) and (max-height:740px) {
+  :root {--gap:6px; --pad:9px}
+  main {grid-template-rows:25fr 37fr auto 38fr}
+  #faults,.legend,.empty .icon {display:none}
+  #views button {padding:.25em}
+  .fleet-stats {padding:5px var(--pad)}
+  #fleet-count {font-size:1.9rem}
+  #tabs button {height:27px}
+}
+@media(max-width:800px) and (max-height:650px) {
+  .fleet-reading {display:flex; align-items:baseline; gap:.4rem}
+  .ledger {margin-top:.35rem}
+  .ledger button {font-size:.85rem}
+  .value {margin-top:.35rem}
+  #chart {margin:.35rem 0}
+  .chart-foot .segments {padding:1px}
+}
+@media(max-height:550px) {
+  :root {--gap:6px; --edge:8px; --pad:8px; font-size:12px}
+  header {height:40px; flex-wrap:nowrap; padding:0 var(--edge)}
+  .brand {font-size:1.25rem}
+  .brand svg {height:28px}
+  .top-data {width:auto; order:0; gap:1em}
+  .top-data .clock,#fullscreen,footer,#faults,.fleet-reading .dim,.fleet-stats,#delta,.legend,.empty .icon,
+  #operations .heading h2,#activity .heading h2,#systems .heading {display:none}
+  main {grid-template-columns:33fr 33fr 34fr; grid-template-rows:38fr auto 62fr}
+  #fleet {grid-column:auto; padding-bottom:var(--pad)}
+  #fleet-count {font-size:2.2rem}
+  #fleet-count::after {content:' online'; font-size:1rem; letter-spacing:0; font-weight:400}
+  #views {display:flex; grid-column:1/-1; padding:2px}
+  #views button {flex:1; padding:.27rem}
+  .lower {display:none; grid-column:1/-1}
+  .lower.selected {display:flex}
+  .lower .heading {justify-content:end}
+  #activity .heading:has(.pager:empty) {display:none}
+  #checks {margin:0; grid-template-columns:1fr 1fr; column-gap:2rem}
+  #checks button:nth-child(2) {border:0}
+  #tabs {margin-top:0}
+  #tabs button {height:26px}
+  h2,.heading {font-size:1rem}
+  .value {font-size:1.6rem; margin:3px 0 0}
+  .chart-foot,#free-label,.ledger button:first-child,.ledger button:nth-child(3) {display:none}
+  #free::after {content:' free'; font-size:.9rem; font-weight:400; color:var(--muted); letter-spacing:0}
+  .ledger,#chart {margin:.3rem 0 0}
+  .ledger button {font-size:.9rem}
+  dialog {padding:10px 15px; height:96dvh}
+  #options {margin:.35rem 0}
+  .fact {padding:.42rem 0}
+}
+@media(max-width:640px) and (max-height:550px) {
+  h1,.top-data span+span,#checks .icon,.ledger .icon {display:none}
+  .top-data {margin-left:0}
+  #checks {column-gap:1rem}
+  #checks button {font-size:.9rem}
+}
+@media(max-height:360px) {
+  #finance .ledger button:nth-child(2) {display:none}
+  .fleet-reading {margin:0 auto 0 0}
+  #fleet-count {font-size:1.7rem}
+  #chart {font-size:.72rem}
+  #ops-pages button,.pager button {height:2em}
+  .empty .icon {display:none}
+}
+@media(max-width:380px) {
+  h1 {font-size:.95rem}
+  .top-data span {font-size:.8rem}
+  :is(#finance,#value-panel) h2 button {font-size:.87rem}
+  .ledger button {font-size:.8rem}
+  footer {font-size:.75rem}
+  #stream .icon {display:none}
+}
+@media(prefers-reduced-motion:reduce) {* {animation:none!important; transition:none!important}}

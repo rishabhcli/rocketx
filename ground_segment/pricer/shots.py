@@ -14,11 +14,14 @@ DUTY_BAND = {"leo": (pb.LEO_DUTY * 0.9, pb.LEO_DUTY), "geo": (pb.GEO_DUTY * 0.9,
 
 
 def asset_revenue(assembly_id: str, orbit: str, n_dishes: int, q_rival: float, q_cap: float,
-                  basis_key: str) -> dict:
+                  basis_key: str, *, coverage=None) -> dict:
     """At the first DEPLOYED/OPERATING: mean revenue/tick over the first 30 OPERATING ticks."""
     lo_duty, hi_duty = DUTY_BAND[orbit]
-    lo = pb.cluster_revenue(1, n_dishes, lo_duty, q_rival, q_cap)
-    hi = pb.cluster_revenue(1, n_dishes, hi_duty, q_rival, q_cap)
+    def estimate(duty):
+        q = pb.CLUSTER_PFLOPS * duty
+        fraction = pb.pass_fraction(n_dishes) if coverage is None else coverage
+        return fraction * q * pb.export_price_compute(q + q_rival, q_cap)
+    lo, hi = estimate(lo_duty), estimate(hi_duty)
     return {"kind": "asset_revenue", "subject_ref": f"asset:{assembly_id}", "metric": "revenue_per_tick_usd",
             "unit": "usd_per_tick", "lo": round(min(lo, hi) * 0.9, 2), "hi": round(max(lo, hi) * 1.1, 2),
             "point": round((lo + hi) / 2, 2), "basis_ref": f"metric:payback:{basis_key}", "due_tick": None}

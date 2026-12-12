@@ -3,7 +3,7 @@ S3's tool layer and the daemon at GO. No HTTP, no queue. Callers use a thread ex
 
     run_flight(program_hash, params, *, seeds, destination_node, spaceport_id, launch_azimuth_deg, payload_mass_t,
                phase="ascent", calibration_id=None, requested_by_task=None, wind_shear_ms=None) -> "TR-n"
-    run_site(...)  -> not yet (site twin comes after first-flight integration)
+    run_site(program_hash, params, *, scenarios, ticks=24, seeds=None, requested_by_task=None) -> "TR-n"
     summary(run_id) -> the research/14 §5.3 dict
 """
 from __future__ import annotations
@@ -100,9 +100,20 @@ def run_flight(program_hash: str, params: dict, *, seeds: list[int], destination
                                        requested_by_task=requested_by_task)
 
 
-def run_site(program_hash: str, params: dict, *, scenarios: list[str], ticks: int, seeds: list[int],
-             requested_by_task: str | None = None) -> str:
-    raise NotImplementedError("site twin is scheduled after first-flight integration (research/10 §3 NOT YET)")
+def run_site(program_hash: str, params: dict | None, *, scenarios: list[str], ticks: int = 24,
+             seeds: list[int] | None = None, requested_by_task: str | None = None,
+             db_url: str | None = None, base_source: str | None = None) -> str:
+    from . import site_sim
+    seed_list = list(seeds) if seeds else [42]
+    try:
+        actual_hash, used_params, summary = site_sim.run_site(
+            program_hash, params, scenarios=list(scenarios), ticks=int(ticks), seeds=seed_list,
+            base_source=base_source)
+    except ValueError as e:
+        raise TwinInputError(str(e)) from None
+    return TwinRunStore(db_url).insert(kind=summary["kind"], program_hash=actual_hash, params=used_params,
+                                       seeds=seed_list, calibration_id=None, summary=summary,
+                                       requested_by_task=requested_by_task)
 
 
 def summary(run_id: str, db_url: str | None = None) -> dict:

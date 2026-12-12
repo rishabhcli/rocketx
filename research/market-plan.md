@@ -1,5 +1,9 @@
 # Market plan
 
+## Operating decision for 12 December
+
+Prioritize a single qualified SSO compute deployment. The first-flight planning estimate on the existing Esrange starter is **$301,362**. Keep credit and speculative inventory purchases disabled. Treat power and additional ground coverage as scenarios until the settlement checks in the [economy runbook](../docs/economy-checks.md) pass. The playbooks below describe possible trades after the evidence and execution gates clear.
+
 Use simulator market signals to value inventory, price services, and evaluate contracts. Book trades only within deterministic inventory, cash, and custody constraints. The [simulator physics reference](../resources/official-portal-offline.md#white-box-physics) documents the economic model.
 
 ### Mechanics that shape the strategy

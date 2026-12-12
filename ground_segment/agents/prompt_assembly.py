@@ -44,10 +44,14 @@ class Spec:
 
 
 SPECS: dict[str, Spec] = {
-    "strategist.directive": Spec("v1", "### 3.1 `strategist.directive` v1", "Directive", (
+    "strategist.directive": Spec("v2", "### 3.1 `strategist.directive` v1", "Directive", (
         "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:policy_bounds", "refs:lanes", "refs:mission_kinds")),
+    "strategist.ruling": Spec("v1", "### 3.2 `strategist.ruling` v1", "Ruling", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "COMMUNICATING")),
     "engineer.flight": Spec("v1", "### 3.3 `engineer.flight` v1", "ParamPatch", (
         "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:flight_params", "refs:flight_icd", "FINISHING")),
+    "engineer.site": Spec("v1", "### 3.4 `engineer.site` v1", "SitePatch", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:site_params", "FINISHING")),
     "engineer.calibration": Spec("v1", "### 3.5 `engineer.calibration` v1", "CalibrationDiagnosis", (
         "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:calibration_tolerances", "refs:calibration_constants",
         "FINISHING")),
@@ -59,6 +63,14 @@ SPECS: dict[str, Spec] = {
         "FINISHING", "COMMUNICATING")),
     # v2 (2026-12-12): live Haiku captions ran to three sentences; the format block restates the router's limit.
     "narrator": Spec("v2", "### 3.7 `narrator` v1", "Caption", ("CARD", "refs:narrator_format", "COMMUNICATING")),
+    "design_bureau_worker": Spec("v1", "### 4.1 `design_bureau_worker` v1", "CandidateSpec", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:flight_params")),
+    "deals_pricer.bid": Spec("v1", "### 4.2 `deals_pricer.bid` v1", "BidVote", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "UNTRUSTED")),
+    "deals_pricer.reply": Spec("v1", "### 4.3 `deals_pricer.reply` v1", "DealReply", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "UNTRUSTED")),
+    "incident_analyst": Spec("v1", "### 4.4 `incident_analyst` v1", "Postmortem", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "FINISHING", "COMMUNICATING")),
 }
 
 
