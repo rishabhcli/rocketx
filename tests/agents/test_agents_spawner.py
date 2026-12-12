@@ -188,8 +188,9 @@ def test_tick_clock_measures_the_server_rate():
     clk.observe(T0_MS, 100)
     assert clk.tick_ms() == 1000  # research/14's 1 tick/s until 20 s of samples exist
     clk.observe(T0_MS + 10_000, 104)
-    assert clk.tick_ms() == 1000
-    clk.observe(T0_MS + 25_100, 110)  # 10 ticks in 25.1 s: 2510 ms, rounded to 2500
+    clk.observe(T0_MS + 25_100, 110)
+    assert clk.tick_ms() == 1000  # under 60 s of samples: jitter could still round to 2400 or 2600
+    clk.observe(T0_MS + 60_800, 124)  # 24 ticks in 60.8 s: 2533 ms, rounded to 2500
     assert clk.tick_ms() == 2500
     assert clk.ticks_for_seconds(90) == 36 and clk.ticks_for_seconds(60) == 24
     clk.observe(T0_MS + 200_000, 180)
@@ -205,9 +206,12 @@ def test_cadence_keys_follow_the_measured_tick_rate(tmp_path):
         release_prompt(c, "narrator")
         set_tick(c, 100)
         sp.run_rules(c, at_ms=T0_MS)
-        set_tick(c, 110)
-        sp.run_rules(c, at_ms=T0_MS + 25_000)
+        set_tick(c, 108)
+        sp.run_rules(c, at_ms=T0_MS + 20_000)  # 20 s in: still the default, so no new bucket
+        assert set(_keys(c)) == {"strat:t1", "nar:1"}
+        set_tick(c, 124)
+        sp.run_rules(c, at_ms=T0_MS + 60_000)
         keys = set(_keys(c))
     # first pass at the 1 tick/s default: strat:t1 (100 // 90), nar:1 (100 // 60);
-    # once 2.5 s ticks are measured: strat:t3 (110 // 36), nar:4 (110 // 24)
-    assert {"strat:t1", "nar:1", "strat:t3", "nar:4"} <= keys
+    # once 2.5 s ticks are measured: strat:t3 (124 // 36), nar:5 (124 // 24)
+    assert keys == {"strat:t1", "nar:1", "strat:t3", "nar:5"}

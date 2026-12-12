@@ -35,7 +35,9 @@ class TickClock:
     225 s. The period is rounded to 100 ms so cadence buckets (and their dedupe keys) stay stable.
     """
     WINDOW_MS = 300_000
-    MIN_SPAN_MS = 20_000
+    # 60 s of samples: cursor jitter (~1 s) is then <= 1.7% and rounds to the true period. A 20 s span read
+    # 2,300-2,400 ms on Azure, and each shifting estimate moved the cadence bucket and spawned another directive.
+    MIN_SPAN_MS = 60_000
 
     def __init__(self) -> None:
         self._samples: list[tuple[int, int]] = []
