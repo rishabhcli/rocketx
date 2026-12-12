@@ -116,3 +116,10 @@ def test_status_never_contains_secrets(client, engine):
     _lease(engine)
     _mission(engine, "LM-001", "FUELED", 1900)
     assert not SECRET.search(client.get("/status").text)
+
+
+def test_mission_control_page_is_served(client):
+    r = client.get("/")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    assert "Mission Control" in r.text and "fetch('status'" in r.text
+    assert not SECRET.search(r.text)

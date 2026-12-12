@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission Control</title>
+<style>
+:root{--bg:#0a0d24;--panel:#141a3a;--line:#262d58;--ink:#eef0fa;--soft:#a9aecb;--ok:#2bb673;--bad:#ff4f45;--warn:#f5b83d;--blue:#4c7dff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 Inter,system-ui,-apple-system,sans-serif}
+header{position:sticky;top:0;z-index:2;background:#0b1033;border-bottom:1px solid var(--line);padding:10px max(3vw,12px);display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center}
+header b{font-size:18px;margin-right:6px}
+main{padding:14px max(3vw,12px);display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));max-width:1400px;margin:0 auto}
+section{background:var(--panel);border-radius:12px;padding:14px}
+h2{font-size:15px;margin:0 0 10px;color:#fff}
+.wide{grid-column:1/-1}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:13px;font-weight:600;background:var(--line)}
+.ok{background:#1d4d36;color:#8ff0bf}.bad{background:#5a1e1e;color:#ffb0aa}.warn{background:#4d3b12;color:#ffd98a}
+.kv{color:var(--soft);font-size:13px}.kv span{color:var(--ink);font-variant-numeric:tabular-nums}
+.row{display:flex;justify-content:space-between;gap:10px;padding:5px 0;border-bottom:1px solid var(--line);font-size:14px}
+.row:last-child{border-bottom:0}
+.steps{display:flex;gap:3px;margin:6px 0 2px}.steps i{flex:1;height:8px;border-radius:3px;background:var(--line)}
+.steps i.d{background:var(--ok)}.steps i.c{background:var(--blue)}.steps i.f{background:var(--bad)}
+.m{padding:8px 0;border-bottom:1px solid var(--line)}.m:last-child{border-bottom:0}
+.sub{color:var(--soft);font-size:12.5px;overflow-wrap:anywhere}
+.big{font-size:28px;font-weight:700;font-variant-numeric:tabular-nums}
+.dots{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}.dots i{width:16px;height:16px;border-radius:50%;background:var(--line)}.dots i.y{background:var(--ok)}
+.bar{height:10px;background:var(--line);border-radius:5px;position:relative;margin:6px 0}
+.bar i{position:absolute;top:0;bottom:0;background:color-mix(in srgb,var(--blue) 60%,transparent);border-radius:5px}
+.bar b{position:absolute;top:-3px;width:4px;height:16px;border-radius:2px;background:#fff}
+.empty{color:var(--soft);font-size:14px}
+#err{display:none}
+</style>
+</head>
+<body>
+<header>
+<b>Mission Control</b>
+<span id="health" class="pill">loading…</span>
+<span class="kv">tick <span id="tick">–</span></span>
+<span class="kv">seq <span id="seq">–</span></span>
+<span class="kv">packet age <span id="age">–</span></span>
+<span class="kv">lease <span id="lease">–</span></span>
+<span class="kv">NEV <span id="nev">–</span></span>
+<span id="halt" class="pill bad" hidden>HALTED</span>
+<span id="err" class="pill bad">status unreachable</span>
+</header>
+<main>
+<section class="wide"><h2>Missions</h2><div id="missions"></div></section>
+<section><h2>Qualification + calibration</h2><div id="qual"></div></section>
+<section><h2>Swarm + canaries</h2><div id="swarm"></div></section>
+<section><h2>Policy</h2><div id="policy"></div></section>
+<section><h2>GO / NO-GO</h2><div id="gopoll"></div></section>
+<section class="wide"><h2>Called Shots</h2><div id="shots"></div></section>
+<section><h2>Recovery</h2><div id="chaos"></div></section>
+<section><h2>Narrator</h2><div id="narr"></div></section>
+</main>
+<script>
+{
+  const STEPS = {
+    launch_mission: ['PLANNED','BUILT','FUELED','UPLOADED','PROGRAM_BOUND','AWAITING_WEATHER','LAUNCHED','IN_TRANSIT','ARRIVED','DEPLOYED','OPERATING'],
+    qualify_program: ['DRAFT','LINT_OK','TWIN_OK','SWEEP_OK','REVIEW_OK','HITL_OK','CALIBRATION_PENDING','RELEASED']
+  };
+  const FAIL = new Set(['FAILED','REJECTED','PARKED','LOST','DEFAULTED']);
+  const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+  const $ = id => document.getElementById(id);
+  const money = n => '$' + Math.round(n).toLocaleString('en-US');
+  const row = (a, b) => '<div class="row"><span>' + a + '</span><span>' + b + '</span></div>';
+  const pill = (txt, cls) => '<span class="pill ' + cls + '">' + esc(txt) + '</span>';
+  const empty = t => '<div class="empty">' + esc(t) + '</div>';
+  const set = (id, html) => { $(id).innerHTML = html; };
+
+  const stepper = m => {
+    const steps = STEPS[m.workflow];
+    if (!steps) return '';
+    const failed = FAIL.has(m.state), done = m.state === 'COMPLETE';
+    const at = done ? steps.length : steps.indexOf(m.state);
+    return '<div class="steps">' + steps.map((_, i) =>
+      '<i class="' + (failed && i === Math.max(at, 0) ? 'f' : i < at || done ? 'd' : i === at ? 'c' : '') + '"></i>').join('') + '</div>';
+  };
+
+  const render = s => {
+    $('health').textContent = s.healthy ? 'healthy' : 'not healthy';
+    $('health').className = 'pill ' + (s.healthy ? 'ok' : 'bad');
+    $('tick').textContent = s.last_tick;
+    $('seq').textContent = s.stream_epoch + ':' + s.last_seq;
+    $('age').textContent = s.last_packet_age_s < 0 ? 'no packets' : s.last_packet_age_s.toFixed(1) + ' s';
+    $('lease').textContent = s.lease.holder ? s.lease.holder + ' #' + s.lease.fencing_token + ' (' + s.lease.expires_in_s.toFixed(0) + ' s)' : 'none';
+    $('nev').textContent = s.nev.series.length ? money(s.nev.nev_usd) : '–';
+    $('halt').hidden = !s.policy.halt;
+
+    set('missions', s.missions.length ? s.missions.map(m =>
+      '<div class="m"><div class="row" style="border:0;padding:0"><b>' + esc(m.mission_id) + '</b><span>' +
+      pill(m.state, FAIL.has(m.state) ? 'bad' : 'ok') + '</span></div>' + stepper(m) +
+      '<div class="sub">' + esc(m.workflow) + ' · since tick ' + esc(m.state_since_tick) +
+      (m.last_evidence_ref ? ' · ' + esc(m.last_evidence_ref) : '') + '</div></div>').join('') : empty('No missions yet.'));
+
+    const cal = s.calibration;
+    set('qual', (s.qualification.length ? s.qualification.slice(0, 8).map(q =>
+      row(esc(q.gate) + ' <span class="sub">' + esc(q.program_hash.slice(0, 8)) + ' · ' + esc(q.qual_id) + '</span>',
+          pill(q.passed ? 'pass' : 'fail', q.passed ? 'ok' : 'bad'))).join('') : empty('No qualification runs yet.')) +
+      row('Calibration ' + esc(cal.calibration_id || ''), cal.verdict ? pill(cal.verdict, cal.verdict === 'locked' || cal.verdict === 'within_tolerance' ? 'ok' : 'warn') : '–') +
+      (cal.violations.length ? '<div class="sub">violations: ' + cal.violations.map(esc).join(', ') + '</div>' : ''));
+
+    const w = s.swarm, cn = s.canaries;
+    const roles = Object.entries(w.tasks_by_role);
+    set('swarm', '<div class="big">' + cn.types_caught + '/' + cn.types_total + '</div><div class="sub">canary types caught</div>' +
+      '<div class="dots">' + Array.from({length: cn.types_total}, (_, i) => '<i class="' + (i < cn.types_caught ? 'y' : '') + '"></i>').join('') + '</div>' +
+      (roles.length ? roles.map(([r, c]) => row(esc(r), c.done + ' done' + (c.failed ? ' · ' + c.failed + ' failed' : '') + (c.refused ? ' · ' + c.refused + ' refused' : ''))).join('') : '') +
+      row('in flight / peak', w.in_flight + ' / ' + w.peak_concurrency) +
+      row('spend (last hour / total)', money(w.usd_last_hour) + ' / ' + money(w.usd_total)) +
+      row('reviewer approval', w.reviewer_approval_rate == null ? '–' : Math.round(w.reviewer_approval_rate * 100) + '%'));
+
+    const p = s.policy;
+    set('policy', row('violations executed', pill(p.violations_executed, p.violations_executed ? 'bad' : 'ok')) +
+      row('violations blocked', p.violations_attempted) + row('pending approvals', p.pending_approvals) +
+      row('tier 2', s.tier.tier2_unlocked ? pill('unlocked', 'warn') : 'locked'));
+
+    const g = s.go_poll, gl = g.latest;
+    set('gopoll', (gl ? row('<b>' + esc(gl.poll_id) + '</b> ' + esc(gl.mission_id) + ' @' + esc(gl.tick),
+        pill(gl.decision.replace('_', '-').toUpperCase(), gl.decision === 'go' ? 'ok' : gl.decision === 'hold' ? 'warn' : 'bad')) +
+        gl.votes.map(v => row(esc(v.station) + (v.ref ? ' <span class="sub">' + esc(v.ref) + '</span>' : ''), pill(v.vote, v.vote === 'go' ? 'ok' : 'bad'))).join('') +
+        (gl.prediction_ids.length ? '<div class="sub">shots: ' + gl.prediction_ids.map(esc).join(', ') + '</div>' : '')
+      : empty('No GO polls yet.')) +
+      row('polls · go · no-go · hold', g.polls + ' · ' + g.go + ' · ' + g.no_go + ' · ' + g.hold) +
+      row('failures after GO', g.failures_after_go));
+
+    const cs = s.called_shots;
+    set('shots', row('registered · graded · hits · misses · void · open',
+        cs.registered + ' · ' + cs.graded + ' · ' + cs.hits + ' · ' + cs.misses + ' · ' + cs.void + ' · ' + cs.open) +
+      row('hit rate', cs.hit_rate == null ? '–' : Math.round(cs.hit_rate * 100) + '%') +
+      (cs.latest.length ? cs.latest.map(x => {
+        const span = (x.hi - x.lo) || 1, pad = span * 0.25, lo = x.lo - pad, w = span + 2 * pad;
+        const pos = v => Math.min(100, Math.max(0, (v - lo) / w * 100));
+        return '<div class="m"><div class="row" style="border:0;padding:0"><span><b>' + esc(x.prediction_id) + '</b> ' + esc(x.kind) + ' · ' + esc(x.metric) + '</span>' +
+          pill(x.status, x.status === 'hit' ? 'ok' : x.status === 'miss' ? 'bad' : x.status === 'open' ? '' : 'warn') + '</div>' +
+          '<div class="bar"><i style="left:' + pos(x.lo) + '%;right:' + (100 - pos(x.hi)) + '%"></i>' +
+          (x.observed != null ? '<b style="left:calc(' + pos(x.observed) + '% - 2px)"></b>' : '') + '</div>' +
+          '<div class="sub">range ' + esc(x.lo) + '–' + esc(x.hi) + (x.observed != null ? ' · observed ' + esc(x.observed) : '') +
+          ' · made @' + esc(x.made_tick) + ' · ' + esc(x.basis_ref) + (x.observed_ref ? ' → ' + esc(x.observed_ref) : '') + '</div></div>';
+      }).join('') : empty('No predictions registered yet.')));
+
+    const k = s.chaos.last;
+    set('chaos', k ? row('<b>' + esc(k.drill_id) + '</b> kill ' + esc(k.target), k.verdict ? pill(k.verdict, k.verdict === 'pass' ? 'ok' : 'bad') : pill('running', 'warn')) +
+        row('recovery time', k.downtime_ms == null ? '–' : (k.downtime_ms / 1000).toFixed(1) + ' s') +
+        row('fencing token', (k.fencing_before ?? '–') + ' → ' + (k.fencing_after ?? '–')) +
+        row('duplicate actions', pill(k.duplicate_actions ?? '–', k.duplicate_actions ? 'bad' : 'ok')) +
+        row('unrecovered packet gaps', k.unrecovered_gaps ?? '–') + row('drills run', s.chaos.drills)
+      : empty('No restart drills yet.'));
+
+    set('narr', s.narrator.length ? s.narrator.slice(0, 8).map(n =>
+      row(esc(n.caption), '<span class="sub">@' + esc(n.tick) + '</span>')).join('') : empty('Nothing narrated yet.'));
+  };
+
+  const poll = async () => {
+    try {
+      const r = await fetch('status', {cache: 'no-store'});
+      if (!r.ok) throw new Error(r.status);
+      render(await r.json());
+      $('err').style.display = 'none';
+    } catch (e) {
+      $('err').style.display = 'inline-block';
+    }
+  };
+  poll();
+  setInterval(poll, 2000);
+}
+</script>
+</body>
+</html>

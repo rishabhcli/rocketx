@@ -5,9 +5,11 @@ only. It never returns a token, key, DSN, email or raw DM text. Sections whose w
 have not landed yet come back empty (zero counts, empty lists, nulls), never missing.
 """
 import json
+import pathlib
 import statistics
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import HTMLResponse
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
@@ -15,6 +17,7 @@ from ground_segment.common import db
 from ground_segment.common.db import now_ms
 
 router = APIRouter()
+MISSION_CONTROL_HTML = pathlib.Path(__file__).with_name("mission_control.html")
 
 HEALTHY_MAX_PACKET_AGE_S = 10.0   # healthy = last_packet_age_s < 10 and the lease is held
 LEASE_NAME = "daemon"
@@ -314,3 +317,9 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
     if age is None:
         body["last_packet_age_s"] = -1.0   # no packet yet; the contract wants a number
     return body
+
+
+@router.get("/", response_class=HTMLResponse)
+def mission_control() -> HTMLResponse:
+    """Mission Control (research/07): a static page that polls /status every 2 s."""
+    return HTMLResponse(MISSION_CONTROL_HTML.read_text(), headers={"Cache-Control": "no-store"})
