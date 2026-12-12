@@ -121,12 +121,13 @@ def compute_options(conn: Connection, *, exclude_mission_id=None) -> list[dict]:
     """), {"tick": tick, "lo": tick - max_age}).all()
     estimate = _fuel_estimate(conn, port)
     # A kit counts as flown once it reached orbit (DEPLOYED, OPERATING, LOST) or its mission ended with a flight
-    # (flight_ref). A kit mission that FAILED before launch, like live LM-D-51-0 at the build step, flew nothing:
+    # (flight_ref), unless its kit was dropped (admin drop-kit; live LM-D-72-0 flew to orbit empty). A kit mission
+    # that FAILED before launch, like live LM-D-51-0 at the build step, flew nothing:
     # counting it held the first kit behind "50 ticks of healthy compute", which no kit can ever produce.
     prior = conn.execute(text("""SELECT state, params_json FROM missions WHERE workflow='launch_mission'
         AND canary=0 AND state IN ('DEPLOYED','OPERATING','LOST','COMPLETE','FAILED')"""))
     repeat = inp.our_clusters or any(
-        _object(raw).get("payload_kind") == "compute_kit"
+        _object(raw).get("payload_kind") == "compute_kit" and not _object(raw).get("kit_dropped")
         and (state in ("DEPLOYED", "OPERATING", "LOST") or bool(_object(raw).get("flight_ref")))
         for state, raw in prior)
     calibrated = conn.execute(text("SELECT 1 FROM twin_calibrations WHERE verdict='locked' LIMIT 1")).scalar()

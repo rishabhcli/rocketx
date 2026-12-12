@@ -138,3 +138,9 @@ def test_a_kit_mission_that_failed_before_launch_is_not_a_repeat(quoted):
 def test_a_kit_that_flew_still_makes_the_next_one_a_repeat(quoted, state, params):
     _kit_mission(quoted, "LM-D-9-0", state, **params)
     assert len(_repeat_holds(quoted)) == 2
+
+
+def test_a_kit_dropped_before_launch_is_not_a_repeat(quoted):
+    # live LM-D-72-0: a kit mission whose kit was dropped (admin drop-kit) flew to orbit empty (flight_ref set)
+    _kit_mission(quoted, "LM-D-72-0", "COMPLETE", flight_ref="flight:flt-42761", kit_dropped=True)
+    assert _repeat_holds(quoted) == []
