@@ -38,6 +38,7 @@ class DeskConfig:
     max_open_rfps: int = 2
     rfp_commit_frac: float = 0.25               # bonds + delivery cost vs free cash
     max_actions_per_tick: int = 8               # of the company's 64
+    autonomy_level: int = 0                     # desk/autonomy.py; 0 = today (proposal: docs/proposals/R3-autonomy.md)
 
 
 @dataclass
@@ -49,6 +50,9 @@ class Book:
     revenue_assets: int = 0                     # healthy assets currently earning
     committed_usd: float = 0.0                  # remaining budget of open missions (missions.max_spend - spent)
     desk_pnl_usd: float = 0.0                   # realized + marked desk P&L since start (scorer)
+    pnl_baseline_usd: float = 0.0               # drawdown is measured from here; reset on resume
+    drawdown_count: int = 0                     # stops so far (daemon increments on each stop)
+    ticks_since_stop: int = 0                   # since the latest stop
     open_rfps: int = 0                          # bids outstanding + awards not yet delivered
     rfp_commitments_usd: float = 0.0            # their bonds + delivery cost
     # (node, commodity) -> notional USD in open orders + trading inventory
@@ -60,6 +64,15 @@ class Book:
     @property
     def total_exposure(self) -> float:
         return sum(self.exposure.values())
+
+    @property
+    def drawdown_usd(self) -> float:
+        return self.desk_pnl_usd - self.pnl_baseline_usd
+
+    @property
+    def limit_scale(self) -> float:
+        """After an automatic resume the desk trades at half its limits."""
+        return 0.5 if self.drawdown_count >= 1 else 1.0
 
     @property
     def stage(self) -> int:
@@ -82,8 +95,8 @@ def desk_stopped(cfg: DeskConfig, book: Book) -> str | None:
     """Reason the desk must take no new risk this tick, else None."""
     if cfg.killed:
         return "kill switch engaged"
-    if book.desk_pnl_usd <= -cfg.max_drawdown_usd:
-        return f"drawdown stop: desk P&L ${book.desk_pnl_usd:,.0f} <= -${cfg.max_drawdown_usd:,.0f}"
+    if book.drawdown_usd <= -cfg.max_drawdown_usd:
+        return f"drawdown stop: desk P&L ${book.drawdown_usd:,.0f} <= -${cfg.max_drawdown_usd:,.0f}"
     return None
 
 
@@ -126,13 +139,32 @@ def check_order(cfg: DeskConfig, book: Book, node: str, commodity: str, side: st
     if not cash.ok:
         return cash
     free = max(0.0, book.free_cash(cfg))
-    frac = cfg.book_frac_by_stage[book.stage]
+    frac = cfg.book_frac_by_stage[book.stage] * book.limit_scale
     if frac == 0:
         return Check(False, "stage 0: no trading book before the first revenue asset earns")
     if book.total_exposure + notional > frac * free:
         return Check(False, f"book cap {frac:.0%} of free cash (${free:,.0f})")
-    if book.exposure.get(pair, 0.0) + notional > cfg.pair_frac * free:
+    if book.exposure.get(pair, 0.0) + notional > cfg.pair_frac * book.limit_scale * free:
         return Check(False, f"pair cap {cfg.pair_frac:.0%} of free cash for {node}/{commodity}")
+    return _escalate_if_big(cfg, notional)
+
+
+def check_mission_buy(cfg: DeskConfig, book: Book, notional: float, budget_left_usd: float) -> Check:
+    """Infra-first buys: paid from the mission's remaining budget, not the trading book.
+
+    Allowed at stage 0 and during a desk drawdown (it is mission spend, not trading);
+    blocked by the kill switch, the tier lock and the mission's own budget.
+    """
+    if cfg.killed:
+        return Check(False, "kill switch engaged")
+    if not cfg.tier2_unlocked:
+        return Check(False, "tier2 locked (P2P market)")
+    if notional > budget_left_usd + 1e-6:
+        return Check(False, f"${notional:,.0f} > mission budget left ${budget_left_usd:,.0f}")
+    # The money is already inside committed_usd, so this is cash - debt - committed >= reserve.
+    left = book.liquid_cash - book.debt - book.committed_usd
+    if left < cfg.reserve_floor_usd:
+        return Check(False, "cash net of debt and mission budgets < reserve")
     return _escalate_if_big(cfg, notional)
 
 
@@ -152,7 +184,7 @@ def check_rfp(cfg: DeskConfig, book: Book, ask: float, delivery_cost: float, veh
     if not cash.ok:
         return cash
     commit = bond + delivery_cost
-    cap = cfg.rfp_commit_frac * max(0.0, book.free_cash(cfg))
+    cap = cfg.rfp_commit_frac * book.limit_scale * max(0.0, book.free_cash(cfg))
     if book.rfp_commitments_usd + commit > cap:
         return Check(False, f"RFP commitments ${book.rfp_commitments_usd + commit:,.0f} > "
                             f"{cfg.rfp_commit_frac:.0%} of free cash (${cap:,.0f})")
