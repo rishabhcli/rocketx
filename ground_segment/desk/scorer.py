@@ -1,6 +1,6 @@
 """Score every fill after the fact and update the bands from the results.
 
-research/market-plan.md: "Lessons from the Optiver take-home": realized vs reservation,
+research/market-plan.md "Trade evaluation": realized vs reservation,
 fees, and a simple band update. Bands only ever move inside the pricer's hard
 floor/ceiling (R14: the desk may narrow, never widen past the floor).
 """

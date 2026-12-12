@@ -127,7 +127,7 @@ def credit_clears_hurdle(return_per_tick: float, principal: float, payback_ticks
 
 
 def edge_clears_costs(expected_edge_per_t: float, price: float, msg_cost: float = 0.0, qty_t: float = 1.0) -> bool:
-    """Quote only where edge beats the fee and the per-message cost (Optiver lesson)."""
+    """Quote only where edge beats the fee and the per-message cost (market plan, trade evaluation)."""
     return expected_edge_per_t * qty_t > price * qty_t * C.P2P_FEE + msg_cost
 
 
