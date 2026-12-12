@@ -51,7 +51,7 @@ def test_rfp_floor_and_bid():
 # ---- risk ------------------------------------------------------------------
 
 def test_risk_gates():
-    book = risk.Book(liquid_cash=10_000_000)
+    book = risk.Book(liquid_cash=10_600_000, revenue_assets=1)   # free cash $10M
     assert not risk.check_order(risk.DeskConfig(), book, NODE, COM, "buy", 100, 1).ok      # tier2 locked
     assert not risk.check_order(unlocked(killed=True), book, NODE, COM, "buy", 100, 1).ok
     assert not risk.check_order(unlocked(), book, NODE, COM, "sell", 100, 1).ok           # no custody
@@ -60,14 +60,19 @@ def test_risk_gates():
     assert not risk.check_order(unlocked(), book, NODE, COM, "buy", 2000, 400).ok         # > 5% pair cap
     book.exposure[("other", COM)] = 700_000
     chk = risk.check_order(unlocked(), book, NODE, COM, "buy", 1000, 400)
-    assert not chk.ok and "book cap 10%" in chk.reason                                    # pre-revenue 10%
-    book.revenue_online = True
-    assert risk.check_order(unlocked(), book, NODE, COM, "buy", 1000, 400).ok             # 20% after revenue
+    assert not chk.ok and "book cap 10%" in chk.reason                                    # stage 1: 10%
+    book.revenue_assets = 2
+    assert risk.check_order(unlocked(), book, NODE, COM, "buy", 1000, 400).ok             # stage 2: 20%
 
 
 def test_no_debt_speculation_and_reserve():
-    assert not risk.check_order(unlocked(), risk.Book(liquid_cash=1_000_000, debt=900_000),
-                                NODE, COM, "buy", 1000, 200).ok
+    # Guardrail 5: the old rule checked debt and reserve separately and let this through:
+    # $1M cash, $300k debt, ~$150k buy -> 850k >= debt and >= reserve. Combined: 1M - 150k - 300k = 550k < 600k.
+    b = risk.Book(liquid_cash=1_000_000, debt=300_000, revenue_assets=2)
+    chk = risk.check_order(unlocked(), b, NODE, COM, "buy", 1000, 149)
+    assert not chk.ok and "net of debt" in chk.reason
+    assert not risk.check_order(unlocked(), risk.Book(liquid_cash=1_000_000, debt=350_000, revenue_assets=2),
+                                NODE, COM, "buy", 1000, 100).ok      # 1.0M - 100k - 350k < 600k
     assert not risk.check_order(unlocked(reserve_floor_usd=990_000), risk.Book(liquid_cash=1_000_000),
                                 NODE, COM, "buy", 100, 200).ok
 
@@ -168,8 +173,8 @@ def test_tick_is_replay_safe():
     snap = desk.Snapshots(orderbooks={(NODE, COM): {"orders": [
         {"side": "sell", "limit_price": 1000, "quantity": 50, "company_id": "rival"}]}})
     ctx = _ctx(target_qty={(NODE, COM): 40})
-    r1 = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5_000_000))
-    r2 = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5_000_000))
+    r1 = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5_000_000, revenue_assets=1))
+    r2 = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5_000_000, revenue_assets=1))
     assert r1.batches == r2.batches and r1.batches[0]["actions"][0]["side"] == "buy"
 
 
@@ -198,7 +203,7 @@ def test_tick_rfp_bid_and_reviewer_escalation():
     snap = desk.Snapshots(rfps={"rfps": [
         {"rfp_id": "small", "ceiling": 200_000, "bid_deadline_tick": 300, "bid_count": 2},
         {"rfp_id": "big", "ceiling": 2_000_000, "bid_deadline_tick": 300, "bid_count": 0}]})
-    ctx = Context(tick=200, rfp_costs={"small": (50_000, 0.9), "big": (400_000, 0.9)})
+    ctx = Context(tick=200, rfp_costs={"small": (50_000, 0.9), "big": (400_000, 0.9)}, vehicle_free=True)
     res = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5e6))
     assert [b["actions"][0]["rfp_id"] for b in res.batches] == ["small"]
     assert any("Reviewer" in e.reason for e in res.escalations)
@@ -299,3 +304,69 @@ def test_order_shot_brackets_uniform_price():
                     risk.Book(liquid_cash=5e6, custody={(NODE, COM): 20}))
     s = res.shots[0]
     assert (s["lo"], s["hi"], s["kind"]) == (1400, 1500, "desk_fill") and s["subject_ref"].startswith("batch:p:")
+
+
+# ---- guardrails: aggressive but never at the build's expense ------------------
+
+def test_g1_mission_budgets_come_first():
+    # $4M cash, $3M promised to the kit and pad: free cash $400k. Stage 1 book = 10% = $40k.
+    b = risk.Book(liquid_cash=4_000_000, committed_usd=3_000_000, revenue_assets=1)
+    assert b.free_cash(unlocked()) == 400_000
+    assert risk.check_order(unlocked(), b, NODE, COM, "buy", 1000, 15).ok        # ~$15k
+    chk = risk.check_order(unlocked(), b, NODE, COM, "buy", 1000, 45)            # ~$45k > $40k
+    assert not chk.ok and "free cash" in chk.reason
+    # The old failure mode: $400k held in trades would have left the kit launch short of the reserve.
+    b2 = risk.Book(liquid_cash=4_000_000, committed_usd=3_400_000, revenue_assets=2)
+    assert not risk.check_order(unlocked(), b2, NODE, COM, "buy", 1000, 10).ok
+
+
+def test_g1_no_trading_book_before_first_revenue():
+    chk = risk.check_order(unlocked(), risk.Book(liquid_cash=4e6), NODE, COM, "buy", 1000, 1)
+    assert not chk.ok and "stage 0" in chk.reason
+    # ...but selling what we hold, and exports, still work.
+    held = risk.Book(liquid_cash=4e6, custody={(NODE, COM): 5})
+    assert risk.check_order(unlocked(), held, NODE, COM, "sell", 1000, 5).ok
+
+
+def test_g2_rfp_needs_free_vehicle_and_caps_commitments():
+    b = risk.Book(liquid_cash=1_600_000)                     # free cash $1M -> RFP cap $250k
+    assert not risk.check_rfp(unlocked(), b, 100_000, 50_000, vehicle_free=False).ok
+    assert risk.check_rfp(unlocked(), b, 100_000, 50_000, vehicle_free=True).ok      # 10k + 50k
+    assert not risk.check_rfp(unlocked(), b, 100_000, 300_000, vehicle_free=True).ok  # 310k > 250k
+    b.open_rfps = 2
+    assert "2 RFPs" in risk.check_rfp(unlocked(), b, 100_000, 1_000, vehicle_free=True).reason
+    snap = desk.Snapshots(rfps={"rfps": [
+        {"rfp_id": f"r{i}", "ceiling": 100_000, "bid_deadline_tick": 300, "bid_count": 1} for i in range(4)]})
+    ctx = Context(tick=200, rfp_costs={f"r{i}": (10_000, 0.95) for i in range(4)}, vehicle_free=True)
+    res = desk.tick(snap, ctx, unlocked(), risk.Book(liquid_cash=5e6))
+    assert len(res.batches) == 2 and any("2 RFPs" in r for _, r in res.blocked)
+
+
+def test_g3_drawdown_stops_trading_but_not_exports():
+    m = MacroCurve("rare_metals", q_world=100, q_cap=135, price=None)
+    snap = desk.Snapshots(orderbooks={(NODE, COM): {"orders": [
+        {"side": "sell", "limit_price": 1000, "quantity": 50, "company_id": "rival"}]}})
+    rows = [{"order_id": "o1", "node_id": NODE, "commodity": COM, "side": "buy", "limit_price_usd": 1100,
+             "updated_tick": 199, "status": "open"}]
+    ctx = _ctx(target_qty={(NODE, COM): 40}, export_holdings={("earth_kourou", "pgms"): 10},
+               export_floors={"pgms": 60_000}, macro={"rare_metals": m})
+    book = risk.Book(liquid_cash=5e6, revenue_assets=2, desk_pnl_usd=-120_000)
+    res = desk.tick(snap, ctx, unlocked(), book, our_orders=rows)
+    kinds = [a["kind"] for b in res.batches for a in b["actions"]]
+    assert kinds == ["cancel_market_order", "spot_trade"]           # orders pulled, exports continue
+    assert any("drawdown" in e.reason for e in res.escalations)
+
+
+def test_g4_action_budget_and_yield_to_missions():
+    orders = {(f"n{i}", COM): {"orders": [{"side": "buy", "limit_price": 1500, "quantity": 30}]} for i in range(12)}
+    bands = {(f"n{i}", COM): Band(floor=1400, ceiling=1200) for i in range(12)}
+    custody = {(f"n{i}", COM): 5.0 for i in range(12)}
+    link = {f"n{i}": True for i in range(12)}
+    ctx = Context(tick=200, bands=bands, custody=custody, link_ok=link)
+    res = desk.tick(desk.Snapshots(orderbooks=orders), ctx, unlocked(),
+                    risk.Book(liquid_cash=5e6, custody=dict(custody)))
+    assert len(res.batches) == 8 and any("budget" in r for _, r in res.blocked)
+    ctx2 = Context(tick=200, bands=bands, custody=custody, link_ok=link)
+    res2 = desk.tick(desk.Snapshots(orderbooks=orders), ctx2, unlocked(),
+                     risk.Book(liquid_cash=5e6, custody=dict(custody)), mission_pending=True)
+    assert res2.batches == [] and res2.trace[-1]["event"] == "yield_to_mission"

@@ -46,3 +46,17 @@ Spec: `research/market-plan.md`. Review: `research/09`. This file lists what the
 | `shots` | `PredictionLedger.register(**shot)` |
 | `escalations` | Reviewer / human approval queue |
 | `trace` | `/status` and the judge trace |
+
+## Guardrails: aggressive, but never at the build's expense (Dec 12)
+
+The direct worst case was already small (a fully stranded $400k book at 0.5× scrap is about $200k). The bigger risk was the desk competing with missions for cash, the launch vehicle and API capacity: one minute of a cluster's revenue is $49k–$108k, so a few minutes of mission delay costs more than the desk can earn all day.
+
+| # | Guardrail | Code |
+| --- | --- | --- |
+| 1 | Budget from **free cash** = cash − debt − reserve − remaining mission budgets (`Book.committed_usd`). Book share by stage: **0%** before the first revenue asset, **10%** with one, **20%** with two or more (`Book.revenue_assets`). Pair cap 5% of free cash. Selling held stock and export sales are always allowed | `risk.check_order`, `Book.free_cash`, `DeskConfig.book_frac_by_stage` |
+| 2 | RFPs: at most **2 open**, a **free vehicle** required (`Context.vehicle_free`), bonds + delivery cost ≤ **25% of free cash** | `risk.check_rfp` |
+| 3 | **Drawdown stop**: desk P&L ≤ −$100k cancels every resting order, stops new trades and escalates for a human reset. Export sales keep running | `risk.desk_stopped`, `desk.tick` |
+| 4 | **Action budget**: ≤ 8 desk actions per tick (of 64). If the daemon has a mission batch waiting (`mission_pending=True`), the desk sends nothing that tick | `DeskConfig.max_actions_per_tick`, `desk.tick` |
+| 5 | **One combined cash rule**: cash − cost − debt − mission budgets ≥ reserve | `risk._cash_after` |
+
+Inputs the daemon must supply: `committed_usd` (sum of `max_spend_usd` minus spent over non-terminal `missions`), `revenue_assets` (healthy assets with revenue in the last N ticks), `desk_pnl_usd` (scorer), `open_rfps` / `rfp_commitments_usd` (`commitments` rows with source 'rfp' and status open/at_risk), `vehicle_free`, `mission_pending` (any `batches` row for an `m:` key in `pending`).

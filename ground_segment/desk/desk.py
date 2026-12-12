@@ -41,7 +41,8 @@ class TickResult:
 def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
          our_company: str | None = None, our_orders: list[dict] | None = None,
          service_floors: dict | None = None, seed: int | None = None,
-         match_end_tick: int | None = None) -> TickResult:
+         match_end_tick: int | None = None, mission_pending: bool = False) -> TickResult:
+    """mission_pending: the daemon has a mission batch waiting; the desk yields this tick."""
     res = TickResult()
     rng = random.Random(ctx.tick if seed is None else seed)
     ctx.endgame = ctx.endgame or risk.in_endgame(cfg, ctx.tick, match_end_tick)
@@ -69,18 +70,31 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
                                                 snapshots.leaderboard(snap.leaderboard_past), our_company)
     res.signals += signals.dm_signals(ctx.tick, snap.dm_rows, our_company)
 
-    # Housekeeping first (always allowed, even when halted: R1 safe-hold).
-    # Endgame and halt pull everything so escrow returns to cash (research/02 7).
-    if cfg.killed or ctx.endgame:
+    # Housekeeping first. Halt, drawdown stop and endgame pull everything so escrow
+    # returns to cash (R1 safe-hold, research/02 7); those cancels always go out.
+    stop = risk.desk_stopped(cfg, book)
+    if stop or ctx.endgame:
         cancels = executor.cancel_all(our_orders or [])
+    elif mission_pending:
+        cancels = []   # guardrail 4: a waiting mission batch gets the company's action slots
     else:
-        cancels = executor.stale_cancels(our_orders or [], ctx.bands, ctx.tick)
+        cancels = executor.stale_cancels(our_orders or [], ctx.bands, ctx.tick)[:cfg.max_actions_per_tick]
     for i in range(0, len(cancels), executor.MAX_ACTIONS_PER_BATCH):
         res.batches.append(executor.build_batch("cancel", f"stale{i}", ctx.tick,
                                                 cancels[i:i + executor.MAX_ACTIONS_PER_BATCH]))
 
-    if cfg.killed:
-        res.trace.append({"tick": ctx.tick, "event": "killed", "signals": len(res.signals)})
+    if stop:
+        if stop.startswith("drawdown"):
+            from .signals import Signal
+            res.escalations.append(Escalation(stop + "; human reset required",
+                                              Signal("desk_drawdown", "desk", ctx.tick, {"pnl": book.desk_pnl_usd})))
+        res.trace.append({"tick": ctx.tick, "event": "stopped", "reason": stop, "signals": len(res.signals)})
+        if cfg.killed:
+            return res
+        # Drawdown stops trading, not revenue: export sales below still run.
+    if mission_pending:
+        res.escalations += [it for sig in res.signals for it in react(sig, ctx) if isinstance(it, Escalation)]
+        res.trace.append({"tick": ctx.tick, "event": "yield_to_mission"})
         return res
     stale = snap.data_tick is not None and ctx.tick - snap.data_tick > cfg.stale_data_ticks
     if stale:   # R15: act blind on nothing; escalations still surface
@@ -88,7 +102,7 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
 
     # Playbook -> risk gate -> executor
     queued = 0
-    items = [(sig, it) for sig in res.signals for it in react(sig, ctx)]
+    items = [] if stop else [(sig, it) for sig in res.signals for it in react(sig, ctx)]
     items += [(it.signal, it) for it in scheduled(ctx)]
     for sig, item in items:
             if isinstance(item, Escalation):
@@ -97,8 +111,8 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
             if stale:
                 res.blocked.append((item, "R15 stale market data"))
                 continue
-            if queued >= executor.MAX_ACTIONS_PER_BATCH - len(cancels):
-                res.blocked.append((item, "64 actions per tick"))
+            if queued + len(cancels) >= min(cfg.max_actions_per_tick, executor.MAX_ACTIONS_PER_BATCH):
+                res.blocked.append((item, f"desk action budget {cfg.max_actions_per_tick}/tick"))
                 continue
             action = {"kind": item.kind, **item.params}
             if item.kind == "post_market_order":
@@ -109,7 +123,8 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
                 chk = risk.check_order(cfg, book, action["node_id"], action["commodity"],
                                        action["side"], action["limit_price"], action["quantity"])
             elif item.kind == "submit_rfp_bid":
-                chk = _check_rfp(cfg, book, action["ask_payout"])
+                cost = ctx.rfp_costs.get(action["rfp_id"], (0.0, 1.0))[0]
+                chk = risk.check_rfp(cfg, book, action["ask_payout"], cost, ctx.vehicle_free)
             elif item.kind == "spot_trade":
                 chk = _check_export(cfg, ctx, action)
             elif item.kind == "publish_service_listing":
@@ -169,17 +184,6 @@ def _shot(action: dict, ctx: Context, best: dict, key: str) -> dict | None:
     return None
 
 
-def _check_rfp(cfg: risk.DeskConfig, book: risk.Book, ask: float) -> risk.Check:
-    if not cfg.tier2_unlocked:
-        return risk.Check(False, "tier2 locked")
-    bond = 0.10 * ask
-    if book.liquid_cash - bond < cfg.reserve_floor_usd:
-        return risk.Check(False, "bond breaches reserve floor")
-    if ask > cfg.escalate_notional_usd:
-        return risk.Check(True, f"RFP ask ${ask:,.0f} needs Reviewer", escalate=True)
-    return risk.Check(True)
-
-
 def _book_it(book: risk.Book, action: dict, ctx: Context | None = None) -> None:
     """Reserve exposure in-tick so two proposals can't both use the same headroom."""
     if action["kind"] == "post_market_order":
@@ -192,7 +196,11 @@ def _book_it(book: risk.Book, action: dict, ctx: Context | None = None) -> None:
         else:
             book.custody[pair] = book.custody.get(pair, 0.0) - action["quantity"]
     elif action["kind"] == "submit_rfp_bid":
-        book.liquid_cash -= 0.10 * action["ask_payout"]
+        bond = 0.10 * action["ask_payout"]
+        book.liquid_cash -= bond
+        book.open_rfps += 1
+        cost = ctx.rfp_costs.get(action["rfp_id"], (0.0, 1.0))[0] if ctx else 0.0
+        book.rfp_commitments_usd += bond + cost
     elif action["kind"] == "spot_trade" and ctx is not None:
         pair = (action["node_id"], action["commodity"])
         ctx.export_holdings[pair] = ctx.export_holdings.get(pair, 0.0) + action["delta_tonnes"]

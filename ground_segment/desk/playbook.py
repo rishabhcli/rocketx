@@ -47,6 +47,8 @@ class Context:
     export_floors: dict[str, float] = field(default_factory=dict)       # commodity -> $/t floor
     macro: dict = field(default_factory=dict)                           # curve -> snapshots.MacroCurve
     rfp_votes: dict[str, list[float]] = field(default_factory=dict)     # rfp_id -> Deals votes
+    # True only when a vehicle is idle with no mission planned for it (missions come first).
+    vehicle_free: bool = False
 
     def reachable(self, node: str) -> bool:
         return node == "earth" or node.startswith("earth_") or self.link_ok.get(node, False)
