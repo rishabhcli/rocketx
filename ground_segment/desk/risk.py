@@ -54,6 +54,7 @@ class Book:
     pnl_baseline_usd: float = 0.0               # drawdown is measured from here; reset on resume
     drawdown_count: int = 0                     # stops so far (daemon increments on each stop)
     ticks_since_stop: int = 0                   # since the latest stop
+    pnl_blind: bool = False                     # fills aren't ingested: losses can't be measured
     open_rfps: int = 0                          # bids outstanding + awards not yet delivered
     rfp_commitments_usd: float = 0.0            # their bonds + delivery cost
     # (node, commodity) -> notional USD in open orders + trading inventory
@@ -135,6 +136,8 @@ def check_order(cfg: DeskConfig, book: Book, node: str, commodity: str, side: st
         return _escalate_if_big(cfg, price * qty_t)
 
     # Buys spend cash.
+    if book.pnl_blind:
+        return Check(False, "trading P&L not measurable (fills not ingested): drawdown stop would be blind")
     notional = price * qty_t * (1 + C.P2P_FEE)
     cash = _cash_after(cfg, book, notional)
     if not cash.ok:

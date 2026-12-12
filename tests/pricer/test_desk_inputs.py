@@ -112,3 +112,53 @@ def test_book_cap_counts_inventory_the_desk_already_bought(engine):
     assert di.book.exposure[("leo_return", "lox")] == pytest.approx(395 * 1200 * 1.005, rel=1e-6)
     chk = risk.check_order(di.config, di.book, "leo_return", "lox", "buy", 1000, 10)
     assert not chk.ok and "cap" in chk.reason
+
+
+# ---- fail-safe fixes -----------------------------------------------------------
+
+def test_unknown_mission_budget_counts_as_the_full_cap(engine):
+    from ground_segment.desk import risk
+    from ground_segment.pricer import economy
+    with engine.begin() as c:
+        _ins(c, "telemetry", stream_epoch=0, tick=500, seq=500, cash_usd=3_000_000, credit_debt_usd=0, payload_json="{}")
+        _ins(c, "missions", mission_id="LM-H-1-0", workflow="launch_mission", subject_ref="v", state="FUELED",
+             state_since_tick=480, params_json=json.dumps({"payload_kind": "compute_kit"}), created_ms=1, updated_ms=1)
+        _policy(c, "tier2_unlocked", 1)
+        di = inputs.load(c)
+        e = economy.economy(c)
+    assert di.book.committed_usd == 1_500_000 and any("without max_spend_usd" in n for n in di.notes)
+    assert e["money"]["committed_missions_usd"] == 1_500_000 and e["money"]["missions_with_unknown_budget"] == 1
+    # Free cash = 3.0M - 0.6M reserve - 1.5M assumed = 0.9M, so a stage-2 desk gets 20% of 0.9M, not of 2.4M.
+    di.book.revenue_assets = 2
+    assert not risk.check_order(di.config, di.book, "leo_return", "lox", "buy", 1000, 200).ok   # ~$201k > $180k
+
+
+def test_known_budget_still_uses_the_real_number(engine):
+    with engine.begin() as c:
+        _ins(c, "missions", mission_id="CX-D-1-0", workflow="capex", subject_ref="earth_x", state="ORDERED",
+             state_since_tick=1, params_json=json.dumps({"max_spend_usd": 900_000, "spent_usd": 900_000}),
+             created_ms=1, updated_ms=1)
+        assert inputs.load(c).book.committed_usd == 0
+
+
+def test_buys_wait_while_fills_are_not_ingested(engine):
+    from ground_segment.desk import risk
+    with engine.begin() as c:
+        _seed(c)
+        c.execute(text("DELETE FROM fills"))
+        _ins(c, "stream_packets", stream_epoch=0, seq=900, tick=499, kind="order_fill", payload_json="{}",
+             received_ms=1, source="ws")
+        di = inputs.load(c, our_company="co-us")
+    assert di.book.pnl_blind and any("P&L not measurable" in n for n in di.notes)
+    chk = risk.check_order(di.config, di.book, "leo_return", "lox", "buy", 1000, 1)
+    assert not chk.ok and "fills not ingested" in chk.reason
+    assert risk.check_order(di.config, di.book, "leo_return", "lox", "sell", 1500, 5).ok   # sells still fine
+    res = desk.tick(di.snapshots, di.context, di.config, di.book, our_company="co-us", our_orders=di.our_orders)
+    assert any(a["kind"] == "spot_trade" for b in res.batches for a in b["actions"])       # exports continue
+
+
+def test_partially_filled_orders_with_no_fills_rows_are_blind(engine):
+    with engine.begin() as c:
+        _ins(c, "orders", order_id="o1", node_id="leo_return", commodity="lox", side="buy", limit_price_usd=1200,
+             quantity_t=10, remaining_t=4, status="partially_filled", updated_tick=10, payload_json="{}")
+        assert inputs.load(c).book.pnl_blind

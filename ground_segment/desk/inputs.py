@@ -57,6 +57,51 @@ class DeskInputs:
     notes: list[str] = field(default_factory=list)   # what was missing, for the trace
 
 
+DEFAULT_MISSION_CAP = 1_500_000.0   # per_mission_cap_usd default (research/13 §8.1 R5)
+
+
+def mission_commitment(params: dict, per_mission_cap: float = DEFAULT_MISSION_CAP) -> tuple[float, bool]:
+    """Unspent budget an active launch/capex mission still holds, and whether it was unknown.
+
+    Fail safe: if the daemon hasn't written max_spend_usd, assume the full per-mission cap is committed,
+    so the desk can never spend money a mission needs just because a field is missing."""
+    spent = float(params.get("spent_usd") or 0)
+    if params.get("max_spend_usd") is None:
+        return max(0.0, per_mission_cap - spent), True
+    return max(0.0, float(params["max_spend_usd"]) - spent), False
+
+
+def committed_budget(conn, per_mission_cap: float = DEFAULT_MISSION_CAP) -> tuple[float, int, bool, int]:
+    """(committed USD, unknown-budget missions, any active launch, OPERATING asset_care count)."""
+    committed, unknown, active_launch, revenue_assets = 0.0, 0, False, 0
+    for wf, state, params in conn.execute(text("SELECT workflow, state, params_json FROM missions WHERE canary = 0")):
+        if wf == "asset_care" and state == "OPERATING":
+            revenue_assets += 1
+        if state in TERMINAL or wf not in ("launch_mission", "capex"):
+            continue
+        if wf == "launch_mission":
+            active_launch = True
+        amt, was_unknown = mission_commitment(_j(params) or {}, per_mission_cap)
+        committed += amt
+        unknown += was_unknown
+    return committed, unknown, active_launch, revenue_assets
+
+
+def fills_blind(conn) -> tuple[bool, str]:
+    """True when we can't measure the desk's trading P&L: our orders have filled, or the stream carried
+    order_fill packets, but the fills table doesn't have them. The drawdown stop would be blind, so
+    trading buys must wait (sells, exports and mission supplies may continue)."""
+    fills = conn.execute(text("SELECT count(*) FROM fills")).scalar() or 0
+    packets = conn.execute(text("SELECT count(*) FROM stream_packets WHERE kind = 'order_fill'")).scalar() or 0
+    if packets > fills:
+        return True, f"{packets} order_fill packets but {fills} fills rows (ingest fan-out missing)"
+    filled = conn.execute(text("""SELECT count(*) FROM orders WHERE remaining_t IS NOT NULL
+                                  AND remaining_t < quantity_t - 1e-9""")).scalar() or 0
+    if filled and not fills:
+        return True, f"{filled} of our orders show fills but the fills table is empty"
+    return False, ""
+
+
 def _j(s):
     try:
         return json.loads(s) if s else None
@@ -211,18 +256,14 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
             exposure[(o["node_id"], o["commodity"])] = exposure.get((o["node_id"], o["commodity"]), 0.0) + \
                 o["limit_price_usd"] * q * (1 + C.P2P_FEE)
 
-    # Missions (daemon)
-    committed, active_launch, revenue_assets = 0.0, False, 0
-    for wf, state, params in conn.execute(text("SELECT workflow, state, params_json FROM missions WHERE canary = 0")):
-        p = _j(params) or {}
-        if wf == "asset_care" and state == "OPERATING":
-            revenue_assets += 1
-        if state in TERMINAL:
-            continue
-        if wf == "launch_mission":
-            active_launch = True
-        if wf in ("launch_mission", "capex"):
-            committed += float(p.get("max_spend_usd") or 0) - float(p.get("spent_usd") or 0)
+    # Missions (daemon). Unknown budgets count as the full cap (fail safe).
+    committed, unknown_budgets, active_launch, revenue_assets = committed_budget(
+        conn, float(pol.get("per_mission_cap_usd", DEFAULT_MISSION_CAP)))
+    if unknown_budgets:
+        notes.append(f"{unknown_budgets} active mission(s) without max_spend_usd: counted at the full cap")
+    blind, blind_why = fills_blind(conn)
+    if blind:
+        notes.append("trading P&L not measurable: " + blind_why)
     pending = conn.execute(text("SELECT count(*) FROM batches WHERE batch_id LIKE 'm:%' AND status = 'pending'")
                            ).scalar() or 0
 
@@ -268,7 +309,8 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
                   vehicle_free=not active_launch)
     book = Book(liquid_cash=float(tel[1]) if tel else 0.0, debt=float(tel[2]) if tel else 0.0,
                 revenue_assets=revenue_assets, committed_usd=max(0.0, committed),
-                desk_pnl_usd=_desk_pnl(conn, last_prices), open_rfps=open_rfps, rfp_commitments_usd=rfp_commit,
+                desk_pnl_usd=_desk_pnl(conn, last_prices), pnl_blind=blind,
+                open_rfps=open_rfps, rfp_commitments_usd=rfp_commit,
                 exposure=exposure, custody=dict(custody), resting_orders=len(open_orders))
     cfg = DeskConfig(reserve_floor_usd=float(pol.get("reserve_floor_usd", 600_000)),
                      tier2_unlocked=pol.get("tier2_unlocked", 0) == 1, killed=pol.get("halt", 0) == 1,
