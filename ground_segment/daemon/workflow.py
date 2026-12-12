@@ -74,6 +74,35 @@ class StandRequest:
     program_hash: str
 
 
+# CP5 launch steps (launch_flight.apply_effect writes them for the executor)
+
+@dataclass
+class RecordUpload:
+    """A program_uploads row from an upload receipt's created_id (gnc-* / edge-*)."""
+    program_hash: str
+    program_id: str
+    upload_kind: str              # 'flight' | 'site'
+    phase: str | None
+    receipt_ref: str
+
+
+@dataclass
+class GoPollRow:
+    """One go_polls row: written only when the mission's GO poll decision changes (research/13 section 7.2)."""
+    decision: str                 # 'go' | 'no_go' | 'hold'
+    votes: list[dict]
+    prediction_ids: list[str]
+    weather_clearance: str        # 'clear' | 'caution' | 'scrub' | 'unknown'
+    live_shear_ms: float | None
+
+
+@dataclass
+class StartSweep:
+    """Start the live-shear 50-seed sweep in the daemon's thread executor; a later tick reads the result."""
+    subject_ref: str
+    kwargs: dict
+
+
 @dataclass
 class Timer:
     fire_tick: int

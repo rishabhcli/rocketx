@@ -13,6 +13,7 @@ from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, 
                                             StandRequest, batch_view, params_of)
 
 log = logging.getLogger("daemon.executor")
+from ground_segment.daemon import launch_flight  # noqa: E402  CP5: launch facts and the GO poll's writes
 
 REDUCERS = {"launch_mission": launch_mission.advance, "qualify_program": qualify_program.advance}
 
@@ -68,6 +69,7 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
         SELECT 1 FROM missions WHERE workflow = 'launch_mission' AND canary = 0 AND mission_id <> :m
           AND created_ms < :c AND state NOT IN ('COMPLETE', 'OPERATING', 'FAILED') LIMIT 1"""),
         {"m": mission["mission_id"], "c": mission["created_ms"]}).first() is not None
+    launch_flight.add_world(conn, mission, params, w)          # FUELED onward (CP5)
     return w
 
 
@@ -169,6 +171,8 @@ class Executor:
                 new_params.update(s.params)
             elif isinstance(s, ConsumeSignal):
                 conn.execute(text("UPDATE wf_signals SET consumed = 1 WHERE signal_id = :s"), {"s": s.signal_id})
+            elif isinstance(s, launch_flight.EFFECTS):
+                launch_flight.apply_effect(conn, m, s, tick)
             elif isinstance(s, Block):
                 policy.record_block(conn, tick, s.decision, "mission_step", s.intent_ref)
                 log.info("mission_held mission=%s rule=%s", m["mission_id"], s.decision["rule_id"])

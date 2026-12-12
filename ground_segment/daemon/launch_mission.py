@@ -1,8 +1,8 @@
 """launch_mission reducer, PLANNED -> BUILT -> FUELED (research/13 section 7.2; CP3).
 
-advance() reads only its inputs and returns Steps; the executor applies them. States after FUELED
-(upload, bind, weather, launch) land with CP5: FUELED holds on R12/R13 until then, which is the
-CP3 acceptance's violations_attempted >= 1.
+advance() reads only its inputs and returns Steps; the executor applies them. FUELED onward (upload, bind,
+GO poll, launch, playback, deploy) is launch_flight.py (CP5); FUELED still holds on R12/R13 first, which is
+the CP3 acceptance's violations_attempted >= 1.
 """
 from __future__ import annotations
 
@@ -100,13 +100,9 @@ def advance(mission: dict, params: dict, world: dict, batches: dict, signals: li
                                    ok_to="FUELED", ok_trigger="fuel_receipts", attempt=attempt,
                                    cost_source=source)
 
-    if state == "FUELED":
-        # Next step is the upload batch (CP5). Until then: hold on R12 / R13, recorded once.
-        intent = {"kind": "batch", "step": "upload", "mission_id": mid, "actions": []}
-        decision = policy.evaluate(intent, world)
-        if not decision["allowed"]:
-            return steps + _hold(decision, f"mission:{mid}:upload", params)
-        return steps + _clear_hold(params)
+    from ground_segment.daemon import launch_flight      # FUELED onward (CP5); imported here: it imports us
+    if state in launch_flight.STATES:
+        return steps + launch_flight.advance(mission, params, world, batches, has_kit)
 
     return steps
 
