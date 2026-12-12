@@ -286,7 +286,7 @@ def _context(w: World) -> tuple[desk.Snapshots, Context, risk.Book, risk.DeskCon
                   macro={curve: MacroCurve(curve, v["q_world"], v["q_cap"], None) for curve, v in macro.items()},
                   vehicle_free=t % 40 < 25, mission_needs=needs)
     pnl = w.desk_flows + sum(q * w.fair[k] - w.desk_cost.get(k, 0) for k, q in w.desk_pos.items())
-    exposure = {}
+    exposure = {k: c for k, c in w.desk_cost.items() if w.desk_pos.get(k, 0) > 1e-9}   # held inventory at cost
     for o in w.orders:
         if o["side"] == "buy":
             exposure[(o["node"], o["com"])] = exposure.get((o["node"], o["com"]), 0) + o["px"] * o["q"] * (1 + C.P2P_FEE)

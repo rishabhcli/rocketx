@@ -128,6 +128,21 @@ def _bands(policy: dict[str, float]) -> dict[tuple[str, str], Band]:
     return {k: Band(v.get("floor", float("inf")), v.get("ceiling", 0.0)) for k, v in raw.items()}
 
 
+def _desk_long(conn) -> dict[tuple[str, str], tuple[float, float]]:
+    """(node, commodity) -> (qty, cost) of goods the desk bought and still holds (fills replayed in order)."""
+    long_: dict[tuple[str, str], tuple[float, float]] = {}
+    for node, com, side, px, q in conn.execute(text(
+            "SELECT node_id, commodity, our_side, price_usd, quantity_t FROM fills "
+            "WHERE our_side IN ('buy','sell') ORDER BY tick, fill_id")):
+        qty, cost = long_.get((node, com), (0.0, 0.0))
+        if side == "buy":
+            long_[(node, com)] = (qty + q, cost + px * q * (1 + C.P2P_FEE))
+        elif qty > 0:
+            take = min(q, qty)
+            long_[(node, com)] = (qty - take, cost - cost / qty * take)
+    return {k: v for k, v in long_.items() if v[0] > 1e-9}
+
+
 def _desk_pnl(conn, last_prices: dict[tuple[str, str], float]) -> float:
     """Trading P&L on goods the DESK bought: realized on sells up to the desk-bought quantity (vs average
     cost, fees included), plus the open desk-bought quantity marked to the last trade (or at cost).
@@ -187,7 +202,9 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
         "SELECT order_id, node_id, commodity, side, limit_price_usd, quantity_t, remaining_t, status, updated_tick "
         "FROM orders")).mappings()]
     open_orders = [o for o in orders if o["status"] in OPEN_ORDER]
-    exposure: dict[tuple[str, str], float] = {}
+    # Exposure = desk-held inventory at cost + open buy orders. Counting only open orders would let
+    # filled buys drop out of the cap, so the book could grow past its limit over many ticks.
+    exposure: dict[tuple[str, str], float] = {k: cost for k, (q, cost) in _desk_long(conn).items()}
     for o in open_orders:
         if o["side"] == "buy":
             q = o["remaining_t"] if o["remaining_t"] is not None else o["quantity_t"]
