@@ -10,6 +10,7 @@ once, writing one `qual_results` row per gate. Never calls the paid stand: the d
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
 
@@ -20,9 +21,11 @@ from sqlalchemy import text
 from . import api
 from .calibrate import (CalibrationError, calibrate_stand_run, lock_approved, rerun_proposals, stand_request,
                         stand_seed)
+from .flight_twin import FlightConfig
 from .ledger import register_hitl_shots
 from .params import program_hash, read_params, render_source
 from .store import TwinRunStore, engine_for
+from .sweep import run_seeds
 
 G2_SEEDS = list(range(1, 51))
 ENVELOPE_KEYS = ("destination_node", "payload_mass_t_max", "spaceport_id", "launch_azimuth_deg", "blueprint_id")
@@ -295,6 +298,54 @@ def pipeline_once(db_url: str | None = None) -> dict:
     out["requalified"] = requalify_after_lock(db_url)
     out["status_synced"] = sync_program_status(db_url)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Canary C1 entry point (research/14 §7; research/10 §4 item 1): G0 + G1, no database writes
+# ---------------------------------------------------------------------------
+def qualify_canary(source: str, params: dict | None = None, *, mode: str = "flight", payload_mass_t: float = 0.0,
+                   wind_shear_ms: float | None = None) -> dict:
+    """G0 lint and the G1 nominal twin flight, writing no programs, qual_results, twin_runs or workflow rows.
+
+    Returns {passed, caught_layer ('gate:G0' | 'gate:G1' | None), fail_reason (None | 'lint' | the twin's
+    research/14 §5.3 fail reason, e.g. 'no_seco'), g0, g1}. params (a PARAMS dict) is rendered into the source
+    when given; the canary passes the base program's params unchanged."""
+    if params:
+        source = render_source(params, source)
+    g0 = g0_check(source, mode)
+    if not g0["passed"]:
+        return {"passed": False, "caught_layer": "gate:G0", "fail_reason": "lint", "g0": g0}
+    if mode == "site":   # no site twin yet: the autonomy stand is the gate
+        return {"passed": True, "caught_layer": None, "fail_reason": None, "g0": g0, "g1": {"basis": "official_template"}}
+    cfg = FlightConfig(payload_t=payload_mass_t, wind_shear_ms=wind_shear_ms)
+    [(seed, res, ok, reason)] = run_seeds(source, cfg, [0])      # model-written source: sandbox child only
+    fail = None if ok else (reason or res.fail_reason or "fail")
+    return {"passed": ok, "caught_layer": None if ok else "gate:G1", "fail_reason": fail, "g0": g0,
+            "g1": {"seed0": res.seed_row(seed), "detail": res.detail}}
+
+
+def delete_seco_branch(source: str) -> str:
+    """Canary C1's source_mutation: drop each `if` in step() whose own body commands SECO (returns throttle 0 or
+    latches mem["seco"]). Line-level, so the PARAMS block keeps its canonical form."""
+    spans = []
+    for fn in ast.parse(source).body:
+        if isinstance(fn, ast.FunctionDef) and fn.name == "step":
+            spans += [(n.lineno, n.end_lineno) for n in ast.walk(fn)
+                      if isinstance(n, ast.If) and not n.orelse and any(_commands_seco(s) for s in n.body)]
+    if not spans:
+        raise ValueError("no SECO branch in step()")
+    lines = source.splitlines(keepends=True)
+    return "".join(line for i, line in enumerate(lines, 1) if not any(a <= i <= b for a, b in spans))
+
+
+def _commands_seco(stmt: ast.stmt) -> bool:
+    if isinstance(stmt, ast.Return) and isinstance(stmt.value, ast.Dict):
+        return any(isinstance(k, ast.Constant) and k.value == "throttle" and isinstance(v, ast.Constant)
+                   and v.value == 0 for k, v in zip(stmt.value.keys, stmt.value.values))
+    if isinstance(stmt, ast.Assign):
+        return any(isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == "seco"
+                   for t in stmt.targets)
+    return False
 
 
 def main(argv=None):
