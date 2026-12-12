@@ -41,18 +41,18 @@ def _geo_program(c):
          created_ms=1)
 
 
-def test_geo_first_when_reachable(engine):
+def test_legacy_geo_envelope_cannot_trigger_a_purchase(engine):
     with engine.begin() as c:
         _geo_program(c)
         r = priorities.recommend(c)
-    assert r[0]["action"].startswith("Send the next compute kit to GEO (geo_ring)") and r[0]["priority"] == "high"
-    assert "+4" in r[0]["why"] or "+3" in r[0]["why"]           # GEO ~ +40% vs LEO
+    assert r[0]["action"] == "Hold compute kit for sso_polar"
+    assert r[0]["priority"] == "info"
 
 
-def test_without_geo_program_ask_s2_first(engine):
+def test_without_a_program_hold_the_registered_kit(engine):
     with engine.begin() as c:
         r = priorities.recommend(c)
-    assert r[0]["action"].startswith("Qualify a GEO-capable flight program")
+    assert "released flight and site envelopes" in r[0]["why"]
 
 
 def test_dish_waits_then_preorders_before_the_tipping_cluster(engine):
@@ -86,4 +86,4 @@ def test_priorities_in_economy_feed(engine):
     with engine.begin() as c:
         _geo_program(c)
         e = economy.economy(c)
-    assert e["priorities"][0]["rank"] == 1 and "GEO" in e["priorities"][0]["action"]
+    assert e["priorities"][0]["rank"] == 1 and "sso_polar" in e["priorities"][0]["action"]

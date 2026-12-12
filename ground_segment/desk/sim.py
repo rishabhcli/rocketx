@@ -620,7 +620,10 @@ def main(argv=None) -> int:
     if a.live:
         import pathlib
         live = pathlib.Path(__file__).resolve().parents[2] / "tests" / "pricer" / "fixtures" / "live"
-        cat, mc = (json.loads((live / f).read_text()) for f in ("catalog.json", "macro.json"))
+        rounds = [path for path in live.glob("macro.*.json") if path.name.split(".")[1].isdecimal()]
+        macro_path = max(rounds, key=lambda path: int(path.name.split(".")[1])) if rounds else live / "macro.json"
+        cat = json.loads((live / "catalog.json").read_text())
+        mc = json.loads(macro_path.read_text())
         SCENARIOS["live_calibrated"] = calibrated_scenario(cat, mc)
     names = [a.scenario] if a.scenario else sorted(SCENARIOS)
     for n in names:

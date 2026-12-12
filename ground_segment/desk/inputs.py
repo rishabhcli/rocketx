@@ -33,14 +33,14 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from . import constants as C
-from .desk import Snapshots
+from .desk import Snapshots, TickResult, tick as evaluate
 from .playbook import Context
 from .pricer import Band
 from .risk import Book, DeskConfig
 from .snapshots import macro as parse_macro
 
 TERMINAL = ("COMPLETE", "FAILED", "PARKED", "CANCELED", "SETTLED", "DEFAULTED", "LOST", "NO_BID", "REJECTED",
-            "DECLINED", "OPERATING")   # OPERATING missions no longer hold unspent budget
+            "DECLINED", "OPERATING", "OPERATIONAL", "CANCELLED")   # OPERATING missions no longer hold unspent budget
 OPEN_ORDER = ("open", "resting", "partially_filled")
 
 
@@ -139,10 +139,11 @@ def _orderbooks(payload: dict | None) -> dict[tuple[str, str], dict]:
     return out
 
 
-def _inventories(conn) -> dict[tuple[str, str], float]:
+def _inventories(conn, tick: int, max_age: int) -> dict[tuple[str, str], float]:
     """(node, commodity) -> tonnes we hold, from the newest state/telemetry_full snapshot. [CONFIRM field]"""
     row = conn.execute(text("""SELECT payload_json FROM world_snapshots WHERE source IN ('state', 'telemetry_full', 'telemetry_compact')
-                               ORDER BY tick DESC, fetched_ms DESC LIMIT 1""")).first()
+                               AND tick BETWEEN :oldest AND :tick ORDER BY tick DESC, fetched_ms DESC LIMIT 1"""),
+                       {"oldest": tick - max_age, "tick": tick}).first()
     inv = (_j(row[0]) or {}).get("inventories") if row else None
     out: dict[tuple[str, str], float] = {}
     if isinstance(inv, dict):
@@ -218,24 +219,34 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
     pol = _policy(conn)
     tel = conn.execute(text("SELECT tick, cash_usd, credit_debt_usd FROM telemetry "
                             "ORDER BY tick DESC, stream_epoch DESC LIMIT 1")).first()
-    tick = int(tel[0]) if tel else 0
+    cursor = conn.execute(text("SELECT last_tick FROM stream_cursor WHERE id = 1")).scalar()
+    tick = max(int(tel[0]) if tel else 0, int(cursor or 0))
+    max_age = int(pol.get("stale_data_ticks", 10))
+    cash_fresh = tel is not None and tick - int(tel[0]) <= max_age
+
+    def fresh_market(source):
+        at, payload = _latest_market(conn, source, tick)
+        return (at, payload) if at is not None and tick - at <= max_age else (None, None)
     if not tel:
         notes.append("no telemetry yet")
+    elif not cash_fresh:
+        notes.append("cash telemetry stale: new commitments blocked")
 
     # Public market data (world cache)
-    ob_tick, ob = _latest_market(conn, "orderbook")
-    rf_tick, rfps = _latest_market(conn, "rfps")
-    _, listings = _latest_market(conn, "p2p_listings")
-    mc_tick, macro = _latest_market(conn, "macro")
+    ob_tick, ob = fresh_market("orderbook")
+    rf_tick, rfps = fresh_market("rfps")
+    _, listings = fresh_market("p2p_listings")
+    mc_tick, macro = fresh_market("macro")
     _, macro_past = _latest_market(conn, "macro", (mc_tick or 0) - macro_lookback) if mc_tick else (None, None)
-    lb_tick, lb = _latest_market(conn, "leaderboard")
+    lb_tick, lb = fresh_market("leaderboard")
     _, lb_past = _latest_market(conn, "leaderboard", (lb_tick or 0) - leaderboard_lookback) if lb_tick else (None, None)
     data_ticks = [t for t in (ob_tick, rf_tick, mc_tick, lb_tick) if t is not None]
     dms = [{"id": r[0], "sender_id": r[1], "topic": r[2], "body": r[3]} for r in conn.execute(text(
         "SELECT dm_id, sender_id, topic, body_text FROM dm_inbox WHERE tick >= :t ORDER BY tick"), {"t": tick - 16})]
     snaps = Snapshots(orderbooks=_orderbooks(ob), rfps=rfps, listings=listings, macro=macro, macro_past=macro_past,
                       leaderboard=lb, leaderboard_past=lb_past, dm_rows=dms,
-                      data_tick=max(data_ticks) if data_ticks else None)
+                      data_tick=min(max(data_ticks, default=tick), int(tel[0])) if cash_fresh
+                      else tick - max_age - 1)
 
     last_prices = {}
     for t in (ob or {}).get("recent_trades", []):
@@ -264,15 +275,17 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
     blind, blind_why = fills_blind(conn)
     if blind:
         notes.append("trading P&L not measurable: " + blind_why)
-    pending = conn.execute(text("SELECT count(*) FROM batches WHERE batch_id LIKE 'm:%' AND status = 'pending'")
+    pending = conn.execute(text("SELECT count(*) FROM batches WHERE batch_id LIKE 'm:%' AND status IN ('pending', 'sent', 'queued', 'deduplicated', 'unconfirmed')")
                            ).scalar() or 0
 
     # RFP commitments (daemon) and our open bids (world)
-    rfp_commit, open_rfps = 0.0, 0
+    rfp_commit, rfp_delivery, open_rfps = 0.0, 0.0, 0
     for (ob_json,) in conn.execute(text("SELECT obligation_json FROM commitments "
                                         "WHERE source = 'rfp' AND status IN ('open', 'at_risk')")):
         o = _j(ob_json) or {}
-        rfp_commit += float(o.get("bond_usd", 0) or 0) + float(o.get("delivery_cost_usd", 0) or 0)
+        delivery = float(o.get("delivery_cost_usd") or 0)
+        rfp_delivery += delivery
+        rfp_commit += float(o.get("bond_usd") or 0) + delivery
         open_rfps += 1
     for (bid,) in conn.execute(text("SELECT my_bid_usd FROM rfps WHERE status = 'open' AND my_bid_usd IS NOT NULL")):
         rfp_commit += C.RFP_BOND * float(bid)
@@ -283,10 +296,11 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
     for node, tier in conn.execute(text("""
             SELECT a.node_id, a.link_tier FROM assembly_telemetry a
             JOIN (SELECT assembly_id, max(tick) AS mt FROM assembly_telemetry GROUP BY assembly_id) m
-              ON a.assembly_id = m.assembly_id AND a.tick = m.mt""")):
+              ON a.assembly_id = m.assembly_id AND a.tick = m.mt
+              WHERE a.tick BETWEEN :oldest AND :tick"""), {"oldest": tick - max_age, "tick": tick}):
         if node:
             link_ok[node] = link_ok.get(node, False) or tier == "high_gain_pass"
-    custody = _inventories(conn)
+    custody = _inventories(conn, tick, max_age)
     if not custody:
         notes.append("no inventories snapshot: custody empty (sells blocked)")
     exports = {k: v for k, v in custody.items() if k[1] in C.EXPORT_COMMODITIES and
@@ -309,10 +323,28 @@ def load(conn: Connection, our_company: str | None = None, match_end_tick: int |
                   vehicle_free=not active_launch)
     book = Book(liquid_cash=float(tel[1]) if tel else 0.0, debt=float(tel[2]) if tel else 0.0,
                 revenue_assets=revenue_assets, committed_usd=max(0.0, committed),
-                desk_pnl_usd=_desk_pnl(conn, last_prices), pnl_blind=blind,
-                open_rfps=open_rfps, rfp_commitments_usd=rfp_commit,
+                desk_pnl_usd=_desk_pnl(conn, last_prices), pnl_blind=blind or not cash_fresh,
+                open_rfps=open_rfps, rfp_commitments_usd=rfp_commit, rfp_delivery_reserved_usd=rfp_delivery,
                 exposure=exposure, custody=dict(custody), resting_orders=len(open_orders))
     cfg = DeskConfig(reserve_floor_usd=float(pol.get("reserve_floor_usd", 600_000)),
                      tier2_unlocked=pol.get("tier2_unlocked", 0) == 1, killed=pol.get("halt", 0) == 1,
-                     autonomy_level=int(pol.get("autonomy_level", 0)))
+                     autonomy_level=int(pol.get("autonomy_level", 0)), stale_data_ticks=max_age)
     return DeskInputs(snaps, ctx, book, cfg, open_orders, our_company, pending > 0, match_end_tick, notes)
+
+
+def evaluate_tick(conn: Connection, *, our_company: str, match_end_tick: int,
+                  rfp_fulfillment_ready: bool = False) -> TickResult:
+    """Build one daemon-facing proposal set. The caller owns the lease, persistence and dispatch.
+
+    Keep RFPs out until the caller can reserve delivery cash and vehicle capacity through settlement.
+    The deterministic inputs and batch keys let a restarted daemon evaluate the same tick again.
+    """
+    data = load(conn, our_company=our_company, match_end_tick=match_end_tick)
+    if not rfp_fulfillment_ready:
+        data.snapshots.rfps = None
+    result = evaluate(data.snapshots, data.context, data.config, data.book,
+                      our_company=data.our_company, our_orders=data.our_orders,
+                      mission_pending=data.mission_pending, match_end_tick=data.match_end_tick)
+    result.trace.extend({"tick": data.context.tick, "event": "input_hold", "why": note}
+                        for note in data.notes)
+    return result

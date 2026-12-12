@@ -98,10 +98,10 @@ def status_revenue(conn: Connection) -> dict:
 
 # ---- full live ledger --------------------------------------------------------
 
-def _priorities(conn) -> list[dict]:
+def _priorities(conn, options) -> list[dict]:
     from .priorities import recommend
     try:
-        return recommend(conn)
+        return recommend(conn, options)
     except Exception as e:   # a ranking bug must never take the money panel down
         return [{"rank": 1, "action": "priorities unavailable", "why": repr(e)[:200], "refs": [], "priority": "info"}]
 
@@ -187,6 +187,11 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
         "SELECT experiment_id, start_tick, end_tick, delta_usd, verdict FROM nev_experiments ORDER BY experiment_id")
     ).mappings()]
 
+    from ..desk.inputs import load as load_desk
+    from .opportunities import compute_options
+
+    desk_inputs = load_desk(conn)
+    options = compute_options(conn)
     return {
         "tick": tick, "generated_ms": now_ms(),
         "money": {
@@ -212,8 +217,11 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
             "fuel_t": round(sum(f["fuel_t"] or 0 for f in fleet), 3),
             "battery_kwh": round(sum(f["battery_kwh"] or 0 for f in fleet), 1)},
             "inventories": inventories, "inventories_as_of_tick": int(inv_row[0]) if inv_row else None},
-        "desk": {"open_orders": desk_open, "fills": desk_fills},
+        "desk": {"open_orders": desk_open, "fills": desk_fills,
+                 "exposure_usd": round(desk_inputs.book.total_exposure, 2),
+                 "pnl_usd": None if desk_inputs.book.pnl_blind else round(desk_inputs.book.desk_pnl_usd, 2)},
         "payback": payback_rows, "nev_experiments": experiments,
-        "priorities": _priorities(conn),
+        "priorities": _priorities(conn, options),
+        "compute_opportunities": options,
         "series": {"nev": _series(conn, "nev_usd"), "cash": _series(conn, "cash_usd")},
     }

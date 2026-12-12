@@ -142,7 +142,7 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
                 action["quantity"] = executor.jitter_qty(action["quantity"], rng)
                 if item.mission_id:
                     need = ctx.mission_needs[(action["node_id"], action["commodity"])]
-                    notional = action["limit_price"] * action["quantity"] * 1.005
+                    notional = action["limit_price"] * action["quantity"] * (1 + C.P2P_FEE)
                     chk = risk.check_mission_buy(cfg, book, notional, need.budget_left_usd)
                 else:
                     chk = risk.check_order(cfg, book, action["node_id"], action["commodity"],
@@ -155,7 +155,7 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
             elif item.kind == "publish_service_listing":
                 chk = risk.check_listing(cfg, action["service_kind"], action["unit_price"])
             else:
-                chk = risk.Check(True)
+                chk = risk.Check(False, "unsupported desk action")
             if not chk.ok:
                 res.blocked.append((item, chk.reason))
                 continue
@@ -167,7 +167,7 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
             queued += 1
             if item.mission_id:
                 need = ctx.mission_needs[(action["node_id"], action["commodity"])]
-                n = action["limit_price"] * action["quantity"] * 1.005
+                n = action["limit_price"] * action["quantity"] * (1 + C.P2P_FEE)
                 need.qty_t -= action["quantity"]
                 need.budget_left_usd -= n
                 book.liquid_cash -= n
@@ -224,7 +224,7 @@ def _book_it(book: risk.Book, action: dict, ctx: Context | None = None) -> None:
         pair = (action["node_id"], action["commodity"])
         book.resting_orders += 1
         if action["side"] == "buy":
-            n = action["limit_price"] * action["quantity"]
+            n = action["limit_price"] * action["quantity"] * (1 + C.P2P_FEE)
             book.exposure[pair] = book.exposure.get(pair, 0.0) + n
             book.liquid_cash -= n
         else:
@@ -235,6 +235,7 @@ def _book_it(book: risk.Book, action: dict, ctx: Context | None = None) -> None:
         book.open_rfps += 1
         cost = ctx.rfp_costs.get(action["rfp_id"], (0.0, 1.0))[0] if ctx else 0.0
         book.rfp_commitments_usd += bond + cost
+        book.rfp_delivery_reserved_usd += cost
     elif action["kind"] == "spot_trade" and ctx is not None:
         pair = (action["node_id"], action["commodity"])
         ctx.export_holdings[pair] = ctx.export_holdings.get(pair, 0.0) + action["delta_tonnes"]

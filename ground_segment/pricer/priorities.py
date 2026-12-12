@@ -1,7 +1,7 @@
 """What the company should build next, ranked by code from the payback math (read-only, no LLM).
 
 The Strategist digest and Mission Control read this so the agents act on the same priorities:
-  1. Every new compute kit goes to GEO when a flight program can reach it (real kit: GEO duty 1.25 vs LEO 0.88).
+  1. Rank kit destinations by qualification, cost, and payback.
   2. The second pad + ground dish is ordered as soon as it clears the 600-tick rule (R16), counting
      kits already in flight, so the 12-tick pad build finishes as the tipping cluster comes online.
   3. Satellites are paid in cash, never credit (their payback is longer than the 600-tick credit rule).
@@ -42,16 +42,16 @@ def _geo_node(conn) -> str | None:
 
 
 def _geo_reachable(conn, geo: str | None) -> tuple[bool, str]:
-    """True if a released or qualifying flight program's envelope mentions a GEO destination."""
+    """True if a released flight program's envelope mentions a GEO destination."""
     for status, env in conn.execute(text("SELECT status, envelope_json FROM programs WHERE mode = 'flight' "
-                                         "AND status IN ('released', 'qualifying')")):
+                                         "AND status = 'released'")):
         blob = (env or "").lower()
         if (geo and geo.lower() in blob) or "geo" in blob:
             return True, f"{status} flight program covers GEO"
-    return False, "no released or qualifying flight program covers GEO yet"
+    return False, "no released flight program covers GEO yet"
 
 
-def recommend(conn: Connection) -> list[dict]:
+def recommend(conn: Connection, compute=None) -> list[dict]:
     m = store.latest_market(conn, "macro")
     q_world, q_cap, macro_ref = 0.0, 90.0, "assumed"
     if m:
@@ -77,25 +77,22 @@ def recommend(conn: Connection) -> list[dict]:
     n_soon = n_now + len(in_flight)
     own = n_now * pb.CLUSTER_PFLOPS * pb.pass_fraction(2 if capex_open else 1)
     q_rival = max(0.0, q_world - own)
-    dishes = 2 if capex_open else 1
     geo, leo = pb.GEO_DUTY, pb.LEO_DUTY
-    geo_rev = pb.cluster_revenue(n_now + 1, dishes, geo, q_rival, q_cap) - pb.cluster_revenue(n_now, dishes, geo, q_rival, q_cap)
-    leo_rev = pb.cluster_revenue(n_now + 1, dishes, leo, q_rival, q_cap) - pb.cluster_revenue(n_now, dishes, leo, q_rival, q_cap)
     geo_node = _geo_node(conn)
-    reach, reach_why = _geo_reachable(conn, geo_node)
-    out = []
-
-    # 1. Next kit destination
-    if reach:
-        out.append({"action": f"Send the next compute kit to GEO ({geo_node or 'GEO node [CONFIRM]'})",
-                    "why": f"GEO earns ${geo_rev:,.0f}/tick vs LEO ${leo_rev:,.0f}/tick (+{geo_rev / leo_rev - 1:.0%}); "
-                           f"{reach_why}", "refs": [f"metric:payback:{pb.GEO_KEY}",
-                                                    f"metric:payback:{pb.LEO_KEY}"], "priority": "high"})
+    reach, _ = _geo_reachable(conn, geo_node)
+    if compute is None:
+        from .opportunities import compute_options
+        compute = compute_options(conn)
+    option = compute[0]
+    dest = option["destination_node"]
+    if option["eligible"]:
+        kit_priority = {"action": f"Send the next compute kit to {dest}",
+                        "why": f"Payback {option['payback_ticks']:.0f} ticks from qualified mission and current evidence",
+                        "refs": [option["launch_cost_source"]], "priority": "high"}
     else:
-        out.append({"action": "Qualify a GEO-capable flight program (S2); fly the next kit to LEO only if GEO "
-                              "would delay it",
-                    "why": f"GEO earns ${geo_rev:,.0f}/tick vs LEO ${leo_rev:,.0f}/tick (+{geo_rev / leo_rev - 1:.0%}); "
-                           f"{reach_why}", "refs": [f"metric:payback:{pb.GEO_KEY}"], "priority": "high"})
+        kit_priority = {"action": f"Hold compute kit for {dest}",
+                        "why": ". ".join(option["hold_reasons"]), "refs": [], "priority": "info"}
+    out = [kit_priority]
 
     # 2. Second pad + dish
     fleet = duties + [geo if (reach and (not d or "geo" in d.lower())) else leo for _, d in in_flight]
@@ -122,7 +119,7 @@ def recommend(conn: Connection) -> list[dict]:
     kit_pb = conn.execute(text("SELECT payback_ticks FROM payback_rows WHERE option_key = :k "
                                "ORDER BY tick DESC LIMIT 1"), {"k": pb.GEO_KEY}).scalar()
     out.append({"action": "Pay for kits in cash; do not draw credit for them",
-                "why": f"kit payback {kit_pb:,.0f} ticks > 600-tick credit rule" if kit_pb else
+                "why": f"kit-only payback is {kit_pb:,.0f} ticks before delivery costs" if kit_pb else
                        "kit payback is above the 600-tick credit rule at Earth-buildable duty",
                 "refs": [f"metric:payback:{pb.GEO_KEY}"], "priority": "rule"})
     for i, r in enumerate(out, 1):

@@ -56,6 +56,7 @@ class Book:
     ticks_since_stop: int = 0                   # since the latest stop
     pnl_blind: bool = False                     # fills aren't ingested: losses can't be measured
     open_rfps: int = 0                          # bids outstanding + awards not yet delivered
+    rfp_delivery_reserved_usd: float = 0.0      # outstanding delivery costs still payable from liquid cash
     rfp_commitments_usd: float = 0.0            # their bonds + delivery cost
     # (node, commodity) -> notional USD in open orders + trading inventory
     exposure: dict[tuple[str, str], float] = field(default_factory=dict)
@@ -83,7 +84,7 @@ class Book:
 
     def free_cash(self, cfg: DeskConfig) -> float:
         """Cash nobody else has a claim on: after debt, the reserve and mission budgets."""
-        return self.liquid_cash - self.debt - cfg.reserve_floor_usd - self.committed_usd
+        return self.liquid_cash - self.debt - cfg.reserve_floor_usd - self.committed_usd - self.rfp_delivery_reserved_usd
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,7 @@ def desk_stopped(cfg: DeskConfig, book: Book) -> str | None:
 
 def _cash_after(cfg: DeskConfig, book: Book, spend: float) -> Check:
     """Guardrail 5: one combined rule, so debt and mission budgets can't be double-counted."""
-    left = book.liquid_cash - spend - book.debt - book.committed_usd
+    left = book.liquid_cash - spend - book.debt - book.committed_usd - book.rfp_delivery_reserved_usd
     if left < cfg.reserve_floor_usd:
         return Check(False, f"cash after (${left:,.0f}, net of debt and mission budgets) < reserve")
     return Check(True)
@@ -166,7 +167,7 @@ def check_mission_buy(cfg: DeskConfig, book: Book, notional: float, budget_left_
     if notional > budget_left_usd + 1e-6:
         return Check(False, f"${notional:,.0f} > mission budget left ${budget_left_usd:,.0f}")
     # The money is already inside committed_usd, so this is cash - debt - committed >= reserve.
-    left = book.liquid_cash - book.debt - book.committed_usd
+    left = book.liquid_cash - book.debt - book.committed_usd - book.rfp_delivery_reserved_usd
     if left < cfg.reserve_floor_usd:
         return Check(False, "cash net of debt and mission budgets < reserve")
     return _escalate_if_big(cfg, notional)
@@ -184,10 +185,10 @@ def check_rfp(cfg: DeskConfig, book: Book, ask: float, delivery_cost: float, veh
     if book.open_rfps >= cfg.max_open_rfps:
         return Check(False, f"{cfg.max_open_rfps} RFPs already open")
     bond = C.RFP_BOND * ask
-    cash = _cash_after(cfg, book, bond)
+    commit = bond + delivery_cost
+    cash = _cash_after(cfg, book, commit)
     if not cash.ok:
         return cash
-    commit = bond + delivery_cost
     cap = cfg.rfp_commit_frac * book.limit_scale * max(0.0, book.free_cash(cfg))
     if book.rfp_commitments_usd + commit > cap:
         return Check(False, f"RFP commitments ${book.rfp_commitments_usd + commit:,.0f} > "

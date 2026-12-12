@@ -162,3 +162,46 @@ def test_partially_filled_orders_with_no_fills_rows_are_blind(engine):
         _ins(c, "orders", order_id="o1", node_id="leo_return", commodity="lox", side="buy", limit_price_usd=1200,
              quantity_t=10, remaining_t=4, status="partially_filled", updated_tick=10, payload_json="{}")
         assert inputs.load(c).book.pnl_blind
+
+
+def test_fresh_macro_cannot_revive_stale_orderbook_or_custody(engine):
+    with engine.begin() as c:
+        _seed(c)
+        c.execute(text("UPDATE market_snapshots SET tick = 450 WHERE source = 'orderbook'"))
+        c.execute(text("UPDATE world_snapshots SET tick = 450"))
+        di = inputs.load(c)
+    assert di.snapshots.macro
+    assert not di.snapshots.orderbooks and not di.book.custody
+    assert not desk.tick(di.snapshots, di.context, di.config, di.book).batches
+
+
+def test_stream_progress_freezes_spending_on_stale_cash(engine):
+    with engine.begin() as c:
+        _seed(c)
+        c.execute(text("INSERT INTO stream_cursor (id, stream_epoch, last_seq, last_tick, updated_ms) VALUES (1, 0, 530, 530, 1)"))
+        _market(c, "macro", 529, {"rare_metals": {"q_world": 100, "q_cap": 135}})
+        di = inputs.load(c)
+    assert di.context.tick == 530 and di.book.pnl_blind
+    assert not desk.tick(di.snapshots, di.context, di.config, di.book).batches
+
+
+def test_rfp_delivery_reservation_protects_mission_cash(engine):
+    from ground_segment.desk import risk
+
+    cfg = risk.DeskConfig(tier2_unlocked=True)
+    book = risk.Book(liquid_cash=900_000, committed_usd=250_000, revenue_assets=2,
+                     rfp_delivery_reserved_usd=48_000)
+    assert not risk.check_order(cfg, book, "leo_return", "lox", "buy", 1_000, 5).ok
+    assert not risk.check_rfp(cfg, book, 10_000, 2_000, vehicle_free=True).ok
+
+
+def test_daemon_evaluation_is_read_only_and_replays_the_same_orders(engine):
+    with engine.begin() as c:
+        _seed(c)
+        expected = inputs.evaluate_tick(c, our_company="co-us", match_end_tick=10_080)
+        retry = inputs.evaluate_tick(c, our_company="co-us", match_end_tick=10_080)
+        assert c.execute(text("SELECT count(*) FROM batches")).scalar_one() == 0
+    assert expected.batches == retry.batches
+    assert {action["kind"] for batch in expected.batches for action in batch["actions"]} == {
+        "post_market_order", "spot_trade",
+    }
