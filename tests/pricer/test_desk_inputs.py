@@ -97,3 +97,18 @@ def test_empty_db_is_safe(engine):
     assert di.book.liquid_cash == 0 and "no telemetry yet" in di.notes
     res = desk.tick(di.snapshots, di.context, di.config, di.book)
     assert res.batches == []
+
+
+def test_book_cap_counts_inventory_the_desk_already_bought(engine):
+    """Flaw fix: filled buys must stay inside the cap, or the desk could keep buying past its limit."""
+    from ground_segment.desk import risk
+    with engine.begin() as c:
+        _seed(c)
+        for i in range(20):    # the desk already bought 20 x 20 t of lox at 1,200 = ~$482k held
+            _ins(c, "fills", fill_id=f"buy-{i}", tick=300 + i, node_id="leo_return", commodity="lox",
+                 buyer_id="co-us", seller_id="co-x", price_usd=1200, quantity_t=20, our_side="buy", payload_json="{}")
+        di = inputs.load(c, our_company="co-us")
+    # 400 t bought + 10 t (trd-0) - 15 t sold (trd-1, trd-2) = 395 t held at 1,200 + fee
+    assert di.book.exposure[("leo_return", "lox")] == pytest.approx(395 * 1200 * 1.005, rel=1e-6)
+    chk = risk.check_order(di.config, di.book, "leo_return", "lox", "buy", 1000, 10)
+    assert not chk.ok and "cap" in chk.reason

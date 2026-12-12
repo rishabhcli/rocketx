@@ -63,6 +63,8 @@ class Scenario:
     autonomy_level: int = 0
     vol: float = 0.01                                       # fair value per-tick volatility
     seed: int = 0
+    fair_override: dict | None = None                       # (node, com) -> starting fair value (live data)
+    q_world_override: dict | None = None                    # export curve -> rival supply (live macro)
 
 
 SCENARIOS = {
@@ -178,7 +180,7 @@ def make_world(sc: Scenario) -> World:
     base = {"lox": 1_400.0, "lh2": 4_800.0, "metals": 9_000.0}
     for n in NODES:
         for c in COMMODITIES:
-            f = base[c] * rng.uniform(0.8, 1.25)
+            f = (sc.fair_override or {}).get((n, c)) or base[c] * rng.uniform(0.8, 1.25)
             w.fair[(n, c)] = f
             w.est[(n, c)] = f * rng.uniform(0.95, 1.05)
             w.custody[(n, c)] = rng.choice([0.0, 0.0, 10.0, 25.0])
@@ -190,6 +192,8 @@ def make_world(sc: Scenario) -> World:
         w.desk_cost[k] = 40.0 * w.fair[k] * (1 + C.P2P_FEE)
         w.custody[k] = w.custody.get(k, 0) + 40.0
     w.q_world = {"rare_metals": rng.uniform(20, 80), "zero_g_manufacturing": rng.uniform(5, 30)}
+    if sc.q_world_override:
+        w.q_world.update({k: v for k, v in sc.q_world_override.items() if k in w.q_world})
     return w
 
 
@@ -286,7 +290,7 @@ def _context(w: World) -> tuple[desk.Snapshots, Context, risk.Book, risk.DeskCon
                   macro={curve: MacroCurve(curve, v["q_world"], v["q_cap"], None) for curve, v in macro.items()},
                   vehicle_free=t % 40 < 25, mission_needs=needs)
     pnl = w.desk_flows + sum(q * w.fair[k] - w.desk_cost.get(k, 0) for k, q in w.desk_pos.items())
-    exposure = {}
+    exposure = {k: c for k, c in w.desk_cost.items() if w.desk_pos.get(k, 0) > 1e-9}   # held inventory at cost
     for o in w.orders:
         if o["side"] == "buy":
             exposure[(o["node"], o["com"])] = exposure.get((o["node"], o["com"]), 0) + o["px"] * o["q"] * (1 + C.P2P_FEE)
@@ -547,6 +551,35 @@ def run(sc: Scenario, ticks: int = 300) -> World:
     return w
 
 
+LIFT_USD_PER_T = 1_000_000 / 13.5     # [E7] middle case: C_flight / payload, until our first receipts
+
+
+def _spot_mids(catalog: dict) -> dict[str, float]:
+    """Earth spot mid per commodity, averaged over hubs. Field names [CONFIRM] against the live catalog."""
+    hubs = catalog.get("spot_prices_by_hub") or (catalog.get("economy") or {}).get("spot_prices_by_hub") or {}
+    acc: dict[str, list[float]] = {}
+    for prices in (hubs.values() if isinstance(hubs, dict) else []):
+        if isinstance(prices, dict):
+            for com, v in prices.items():
+                v = v.get("mid", v.get("price")) if isinstance(v, dict) else v
+                try:
+                    acc.setdefault(com, []).append(float(v))
+                except (TypeError, ValueError):
+                    pass
+    return {c: sum(v) / len(v) for c, v in acc.items() if v}
+
+
+def calibrated_scenario(catalog: dict, macro: dict, name: str = "live_calibrated", **kw) -> Scenario:
+    """A scenario whose starting prices and export crowding come from real captured payloads.
+    Orbital fair value = Earth ask (1.07 x mid) + lift cost per tonne ([E7] orbital value)."""
+    from .snapshots import macro as parse_macro
+    mids = _spot_mids(catalog)
+    fair = {(n, c): mids[c] * C.EARTH_ASK_MULT + LIFT_USD_PER_T
+            for n in NODES for c in COMMODITIES if c in mids}
+    q = {k: v.q_world for k, v in parse_macro(macro).items()}
+    return Scenario(name=name, fair_override=fair or None, q_world_override=q or None, **kw)
+
+
 def random_scenario(seed: int) -> Scenario:
     rng = random.Random(seed)
     pick = lambda p: rng.random() < p  # noqa: E731
@@ -581,8 +614,14 @@ def main(argv=None) -> int:
     ap.add_argument("--fuzz", type=int, default=200, help="random scenarios to run")
     ap.add_argument("--ticks", type=int, default=300)
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--live", action="store_true", help="calibrate from tests/pricer/fixtures/live (capture first)")
     a = ap.parse_args(argv)
     bad = []
+    if a.live:
+        import pathlib
+        live = pathlib.Path(__file__).resolve().parents[2] / "tests" / "pricer" / "fixtures" / "live"
+        cat, mc = (json.loads((live / f).read_text()) for f in ("catalog.json", "macro.json"))
+        SCENARIOS["live_calibrated"] = calibrated_scenario(cat, mc)
     names = [a.scenario] if a.scenario else sorted(SCENARIOS)
     for n in names:
         w = run(copy.deepcopy(SCENARIOS[n]), a.ticks)

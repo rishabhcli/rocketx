@@ -166,7 +166,7 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
         fleet.append({k: r[k] for k in ("assembly_id", "label", "node_id", "link_tier", "health", "fuel_t",
                                         "battery_kwh", "bus_temp_k", "status")}
                      | {"fault": bool(r["has_fault"]), "alive": r["alive"] != 0, "as_of_tick": int(r["tick"])})
-    inv_row = conn.execute(text("SELECT tick, payload_json FROM world_snapshots WHERE source IN ('state','telemetry_full') "
+    inv_row = conn.execute(text("SELECT tick, payload_json FROM world_snapshots WHERE source IN ('state','telemetry_full','telemetry_compact') "
                                 "ORDER BY tick DESC, fetched_ms DESC LIMIT 1")).first()
     inventories = ((_j(inv_row[1]) or {}).get("inventories") if inv_row else None) or {}
 

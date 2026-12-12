@@ -128,6 +128,9 @@ def build_all(research: str | None = None, prompts_dir: Path = PROMPTS_DIR) -> d
         system_text, sch = assemble(prompt_id, research, prompts_dir / "refs")
         out[prompts_dir / f"{prompt_id}.md"] = render_md(prompt_id, system_text)
         out[prompts_dir / f"{prompt_id}.schema.json"] = json.dumps(sch, indent=2, ensure_ascii=False) + "\n"
+    # research/14 §5.2: the strict tool definitions, verbatim, so the runtime never reads research/
+    tools = json.loads(fenced_after(research, "<!-- tools -->", "json"))
+    out[prompts_dir / "tools.json"] = json.dumps(tools, indent=2, ensure_ascii=False) + "\n"
     return out
 
 

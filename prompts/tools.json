@@ -1,0 +1,428 @@
+[
+  {
+    "name": "trace_summary",
+    "description": "Summarize one live flight (flight:flt-*) or one paid test-stand run (qual:Q-*): outcome, diagnostic, events, a 20-second profile of altitude, velocities, dynamic pressure, g-load, mass and stage, peaks, and SECO state.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "flight_ref"
+      ],
+      "properties": {
+        "flight_ref": {
+          "type": "string",
+          "pattern": "^(flight:flt-[A-Za-z0-9]+|qual:Q-[0-9]+)$"
+        }
+      }
+    }
+  },
+  {
+    "name": "qual_results",
+    "description": "List up to 10 qualification results for a program hash, newest first, optionally filtered to one gate.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_hash",
+        "gate"
+      ],
+      "properties": {
+        "program_hash": {
+          "type": "string"
+        },
+        "gate": {
+          "type": "string",
+          "enum": [
+            "G0",
+            "G1",
+            "G2",
+            "G2R",
+            "G3",
+            "G4",
+            "any"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "metric_series",
+    "description": "Return the last N points of one company metric from our database.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "last_n"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "enum": [
+            "nev_usd",
+            "cash_usd",
+            "debt_usd",
+            "compute_revenue_usd",
+            "power_revenue_usd",
+            "compute_price_usd",
+            "q_world_compute",
+            "home_wind_shear_ms",
+            "llm_usd_per_hour",
+            "hitl_usd_per_hour"
+          ]
+        },
+        "last_n": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "top_events",
+    "description": "Return the K most recent event packets of one category (any = all categories).",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "k"
+      ],
+      "properties": {
+        "category": {
+          "type": "string",
+          "enum": [
+            "rud",
+            "fault",
+            "thermal_runaway",
+            "asset_lost",
+            "policy_block",
+            "rfp",
+            "settlement",
+            "any"
+          ]
+        },
+        "k": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "asset_status",
+    "description": "Return the latest normalized telemetry row for one assembly plus a 10-tick trend of health, bus temperature, battery and power ratio.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assembly_id"
+      ],
+      "properties": {
+        "assembly_id": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "twin_run",
+    "description": "Run our calibrated flight twin on a program with the given PARAMS and seeds (seed 0 = nominal). Returns run_id, pass counts and a per-seed summary. Stores the run.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_hash",
+        "params",
+        "seeds",
+        "payload_mass_t",
+        "destination_node",
+        "spaceport_id",
+        "launch_azimuth_deg",
+        "wind_shear_ms"
+      ],
+      "properties": {
+        "program_hash": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kick_alt",
+            "kick_pitch",
+            "turn_end_alt",
+            "turn_exp",
+            "pitch_floor_s1",
+            "q_bucket_frac",
+            "q_bucket_throttle",
+            "s1_reserve_t",
+            "fairing_alt",
+            "fairing_q_max",
+            "s2_vr_gain",
+            "s2_pitch_min",
+            "s2_pitch_max",
+            "s2_target_alt",
+            "seco_peri_m",
+            "seco_ecc_max"
+          ],
+          "properties": {
+            "kick_alt": {
+              "type": "number"
+            },
+            "kick_pitch": {
+              "type": "number"
+            },
+            "turn_end_alt": {
+              "type": "number"
+            },
+            "turn_exp": {
+              "type": "number"
+            },
+            "pitch_floor_s1": {
+              "type": "number"
+            },
+            "q_bucket_frac": {
+              "type": "number"
+            },
+            "q_bucket_throttle": {
+              "type": "number"
+            },
+            "s1_reserve_t": {
+              "type": "number"
+            },
+            "fairing_alt": {
+              "type": "number"
+            },
+            "fairing_q_max": {
+              "type": "number"
+            },
+            "s2_vr_gain": {
+              "type": "number"
+            },
+            "s2_pitch_min": {
+              "type": "number"
+            },
+            "s2_pitch_max": {
+              "type": "number"
+            },
+            "s2_target_alt": {
+              "type": "number"
+            },
+            "seco_peri_m": {
+              "type": "number"
+            },
+            "seco_ecc_max": {
+              "type": "number"
+            }
+          }
+        },
+        "seeds": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "payload_mass_t": {
+          "type": "number"
+        },
+        "destination_node": {
+          "type": "string"
+        },
+        "spaceport_id": {
+          "type": "string"
+        },
+        "launch_azimuth_deg": {
+          "type": "number"
+        },
+        "wind_shear_ms": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "site_twin_run",
+    "description": "Run our site thermal/power twin on a step_site program with the given SITE_PARAMS over the listed autonomy-stand scenarios. Returns run_id, per-scenario outcome and minimum health. Stores the run.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_hash",
+        "params",
+        "scenarios",
+        "ticks",
+        "seed"
+      ],
+      "properties": {
+        "program_hash": {
+          "type": "string"
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "duty_max",
+            "t_bus_target_k",
+            "t_bus_shed_k",
+            "t_bus_heater_k",
+            "battery_min_frac",
+            "heater_kw",
+            "cryo_ullage_kpa",
+            "evade_risk_pct",
+            "duty_step"
+          ],
+          "properties": {
+            "duty_max": {
+              "type": "number"
+            },
+            "t_bus_target_k": {
+              "type": "number"
+            },
+            "t_bus_shed_k": {
+              "type": "number"
+            },
+            "t_bus_heater_k": {
+              "type": "number"
+            },
+            "battery_min_frac": {
+              "type": "number"
+            },
+            "heater_kw": {
+              "type": "number"
+            },
+            "cryo_ullage_kpa": {
+              "type": "number"
+            },
+            "evade_risk_pct": {
+              "type": "number"
+            },
+            "duty_step": {
+              "type": "number"
+            }
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "lunar_night",
+              "cme_storm",
+              "cryo_boiloff",
+              "silica_glaze",
+              "high_heat",
+              "kessler_debris",
+              "orbital_conjunction"
+            ]
+          }
+        },
+        "ticks": {
+          "type": "integer"
+        },
+        "seed": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  {
+    "name": "twin_run_summary",
+    "description": "Return the stored summary of an existing twin run by id.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^TR-[0-9]+$"
+        }
+      }
+    }
+  },
+  {
+    "name": "twin_diff",
+    "description": "Return the twin-versus-test-stand calibration diff for one calibration id: aligned samples, event times, peaks, SECO state and the list of tolerance violations.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calibration_id"
+      ],
+      "properties": {
+        "calibration_id": {
+          "type": "string",
+          "pattern": "^CAL-[0-9]+$"
+        }
+      }
+    }
+  },
+  {
+    "name": "twin_replay",
+    "description": "Re-run the test-stand-matched twin case of a calibration with candidate constants and return the new diff verdict and violations. Stores the run as kind calibration_replay.",
+    "strict": true,
+    "input_schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calibration_id",
+        "constants"
+      ],
+      "properties": {
+        "calibration_id": {
+          "type": "string",
+          "pattern": "^CAL-[0-9]+$"
+        },
+        "constants": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "max_q_limit_pa",
+            "body_radius_m",
+            "rot_vel_ms",
+            "fairing_mass_t",
+            "s1_dry_t",
+            "s2_dry_t",
+            "pad_elevation_m"
+          ],
+          "properties": {
+            "max_q_limit_pa": {
+              "type": "number"
+            },
+            "body_radius_m": {
+              "type": "number"
+            },
+            "rot_vel_ms": {
+              "type": "number"
+            },
+            "fairing_mass_t": {
+              "type": "number"
+            },
+            "s1_dry_t": {
+              "type": "number"
+            },
+            "s2_dry_t": {
+              "type": "number"
+            },
+            "pad_elevation_m": {
+              "type": "number"
+            }
+          }
+        }
+      }
+    }
+  }
+]

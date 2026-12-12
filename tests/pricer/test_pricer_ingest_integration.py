@@ -80,3 +80,30 @@ def test_desk_inputs_from_ingest(engine):
         di = inputs.load(c, our_company="co_01")
     assert di.context.tick == 839 and di.book.liquid_cash == pytest.approx(3_421_850.5 - 500 * 39)
     assert di.context.link_ok == {"leo_return": True}
+
+
+def test_full_chain_ingest_world_pricer_to_web(engine):
+    """S1 ingest + S5 world cache rows -> S4 pricer -> S5 /status and /economy, on one DB."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from ground_segment.web import app as web
+    _feed(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO world_snapshots (snapshot_id, tick, source, payload_json, fetched_ms) "
+                       "VALUES ('w1', 800, 'whoami', :p, 1)"),
+                  {"p": json.dumps({"tick": 800, "cash_usd": 3_421_850.5, "net_economic_value": 3_421_850.5})})
+        c.execute(text("INSERT INTO world_snapshots (snapshot_id, tick, source, payload_json, fetched_ms) "
+                       "VALUES ('t1', 830, 'telemetry_compact', :p, 1)"),
+                  {"p": json.dumps({"inventories": {"leo_return": {"lox": 12.0}}})})
+    process.step(engine, process.State())
+    app = FastAPI()
+    app.include_router(web.router)
+    app.dependency_overrides[web.get_engine] = lambda: engine
+    client = TestClient(app)
+    eco = client.get("/economy").json()
+    assert eco["money"]["nev_source"] == "nev_samples" and eco["tick"] == 839
+    assert eco["resources"]["inventories"] == {"leo_return": {"lox": 12.0}}      # compact snapshot counts
+    st = client.get("/status").json()
+    assert st["nev"]["nev_usd"] > 0 and st["revenue"]["per_tick_by_lane"]["b_compute"] == pytest.approx(813.0)
+    with engine.begin() as c:
+        assert inputs.load(c).book.custody == {("leo_return", "lox"): 12.0}
