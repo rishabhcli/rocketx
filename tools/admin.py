@@ -44,6 +44,9 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--kit-label")
     st.add_argument("--vehicle-blueprint")
     st.add_argument("--spaceport")
+    st.add_argument("--accept-orbit-risk", default=None, metavar="REASON",
+                    help="launch even though the destination's LIVE collision risk is >= the limit; "
+                         "the reason is printed and stored with the request")
     st.add_argument("--repair-parts-t", type=float, default=0.0,
                     help="structural_parts (t) bought on Earth and carried as launch cargo so the kit's "
                          "auto_repair can out-repair debris wear (kit + parts <= 13.5 t)")
@@ -78,8 +81,57 @@ def request(args: argparse.Namespace) -> tuple[str, str, dict | None, dict | Non
     return "POST", "/admin/policy", {"name": args.name, "value": args.value}, None
 
 
-def main(argv: list[str] | None = None, client: httpx.Client | None = None) -> int:
+ORBIT_RISK_LIMIT_PCT = 30.0
+# Why 30%: LM-H-1-0 (100% at sso_polar) lost ~2.7% health/tick and died; the second kit died there too and
+# shattered in a Kessler cascade (sso_polar debris 87 t -> 1,400 t). The kessler_debris stand at 38% kept
+# health 1.0 for 72 ticks. Risk moves fast (leo_equatorial 43% -> 95% in ~4,700 ticks), so it is read live.
+
+
+def live_orbit_risk(dest: str, sim: httpx.Client | None = None) -> tuple[float | None, float | None]:
+    """(collision_risk_pct, orbital_debris_t) for a node from the live public catalog, or (None, None)."""
+    base = os.environ.get("SPACERACE_API_URL")
+    if not base and sim is None:
+        return None, None
+    c = sim or httpx.Client(base_url=base, timeout=20.0)
+    try:
+        cat = c.get("/v1/catalog", headers={"Accept-Encoding": "gzip"}).json()
+    except (httpx.HTTPError, ValueError):
+        return None, None
+    nodes = cat.get("nodes") or {}
+    node = nodes.get(dest) if isinstance(nodes, dict) else next((n for n in nodes if n.get("id") == dest), None)
+    if not node:
+        return None, None
+    return node.get("collision_risk_pct"), node.get("orbital_debris_t")
+
+
+def orbit_gate(args, sim: httpx.Client | None = None) -> str | None:
+    """None if the launch may proceed, else the refusal message. Applies to kit launches only."""
+    if args.cmd != "mission" or args.op != "start" or args.payload == "none":
+        return None
+    if sim is None and not os.environ.get("SPACERACE_API_URL"):
+        print("orbit_check skipped: SPACERACE_API_URL not set (offline/test)", file=sys.stderr)
+        return None
+    risk, debris = live_orbit_risk(args.dest, sim)
+    if risk is None:
+        return None if args.accept_orbit_risk else (
+            f"refused: could not read the live collision risk for {args.dest}; retry, or pass "
+            f"--accept-orbit-risk \"<reason>\" to launch blind")
+    if risk >= ORBIT_RISK_LIMIT_PCT and not args.accept_orbit_risk:
+        return (f"refused: {args.dest} live collision risk {risk:.1f}% (debris {debris or 0:.1f} t) >= "
+                f"{ORBIT_RISK_LIMIT_PCT:.0f}%. Two kits died at sso_polar this way. Pick a lower-risk orbit, or pass "
+                f"--accept-orbit-risk \"<reason>\"")
+    print(json.dumps({"orbit_check": {"dest": args.dest, "collision_risk_pct": risk, "orbital_debris_t": debris,
+                                      "limit_pct": ORBIT_RISK_LIMIT_PCT, "override": args.accept_orbit_risk}}),
+          file=sys.stderr)
+    return None
+
+
+def main(argv: list[str] | None = None, client: httpx.Client | None = None, sim: httpx.Client | None = None) -> int:
     args = parser().parse_args(argv)
+    refusal = orbit_gate(args, sim)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 3
     method, path, body, params = request(args)
     listen = os.environ.get("ADMIN_LISTEN", "127.0.0.1:8081")
     http = client or httpx.Client(base_url=f"http://{listen}", timeout=10.0)
