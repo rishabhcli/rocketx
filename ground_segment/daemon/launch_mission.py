@@ -156,6 +156,11 @@ def advance(mission: dict, params: dict, world: dict, batches: dict, signals: li
             stock = world.get("fuel_on_hand") or {}
             buys = {k: round(q - (positive(stock.get(k)) or 0), 6) for k, q in buys.items()}
             buys = {k: q for k, q in buys.items() if q > 0}
+        parts = float(params.get("repair_parts_t") or 0.0)
+        if parts > 0:   # repair cargo for the kit (bought with the fuel; loaded by launch_transit.cargo)
+            have = positive((world.get("fuel_on_hand") or {}).get("structural_parts")) or 0.0
+            if parts - have > 0:
+                buys["structural_parts"] = round(parts - have, 6)
         actions = [{"kind": "spot_trade", "node_id": "earth", "commodity": c, "delta_tonnes": float(t)}
                    for c, t in buys.items()]
         actions.append({"kind": "refuel_assembly", "assembly_id": vehicle,

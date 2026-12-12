@@ -44,6 +44,9 @@ def parser() -> argparse.ArgumentParser:
     st.add_argument("--kit-label")
     st.add_argument("--vehicle-blueprint")
     st.add_argument("--spaceport")
+    st.add_argument("--repair-parts-t", type=float, default=0.0,
+                    help="structural_parts (t) bought on Earth and carried as launch cargo so the kit's "
+                         "auto_repair can out-repair debris wear (kit + parts <= 13.5 t)")
     mp.add_parser("drop-kit").add_argument("mission_id")
 
     sub.add_parser("halt").add_argument("state", choices=["on", "off"])
@@ -66,7 +69,8 @@ def request(args: argparse.Namespace) -> tuple[str, str, dict | None, dict | Non
             body = {"kind": args.kind, "dest": args.dest, "az": args.az, "payload": args.payload,
                     "kit_cost_usd": args.kit_cost_usd, "vehicle_cost_usd": args.vehicle_cost_usd,
                     "kit_blueprint": args.kit_blueprint, "kit_label": args.kit_label,
-                    "vehicle_blueprint": args.vehicle_blueprint, "spaceport": args.spaceport}
+                    "vehicle_blueprint": args.vehicle_blueprint, "spaceport": args.spaceport,
+                    "repair_parts_t": args.repair_parts_t}
             return "POST", "/admin/missions", body, None
         return "POST", f"/admin/missions/{args.mission_id}/drop-kit", None, None
     if args.cmd == "halt":

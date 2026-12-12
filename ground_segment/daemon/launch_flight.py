@@ -192,17 +192,20 @@ def _launch_action(params, world, flight, has_kit) -> dict:
          "destination_node": params.get("destination_node"), "launch_azimuth_deg": float(az)}
     if has_kit:
         a["kits"] = [params["kit_label"]]
+        if float(params.get("repair_parts_t") or 0.0) > 0:
+            a["cargo"] = {"structural_parts": float(params["repair_parts_t"])}
     return a
 
 
 def _payload_mass_t(params, flight, has_kit) -> float:
     if not has_kit:
         return 0.0
+    parts = float(params.get("repair_parts_t") or 0.0)
     if params.get("payload_mass_t") is not None:
-        return float(params["payload_mass_t"])
+        return float(params["payload_mass_t"]) + parts
     # [CONFIRM] the kit's mass: the flight program is qualified at the envelope maximum, which the kit
     # readiness decision sets to the kit mass (research/15 section 6.1: run the first G3 stand at kit mass).
-    return float(((flight or {}).get("envelope") or {}).get("payload_mass_t_max") or 0.0)
+    return float(((flight or {}).get("envelope") or {}).get("payload_mass_t_max") or 0.0) + parts
 
 
 def _sweep_kwargs(params, flight, go, action, has_kit) -> dict:

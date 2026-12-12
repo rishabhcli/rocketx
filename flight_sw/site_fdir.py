@@ -33,7 +33,10 @@ def step_site(telem, mem):
         "cryocooler_kw": 0.0,
         "coolant_loop": "dual",
         "edac_scrub": telem.get("edac_seu_count", 0) > 0,
-        "auto_repair": telem.get("health", 1.0) < 0.92 and telem.get("repair_parts_needed_t", 0.0) > 0.0,
+        # Repair early and keep repairing while structural_parts last: at sso_polar debris wore ~2.7%/tick and
+        # LM-H-1-0's kit (no parts aboard) died in ~20 ticks; waiting for 0.92 lost the race.
+        "auto_repair": telem.get("health", 1.0) < 0.99 and (
+            telem.get("inv_structural_parts", 0.0) > 0.0 or telem.get("repair_parts_needed_t", 0.0) > 0.0),
     }
 
     # 1. Clear radiation latch-up immediately (power-cycle, duty 0, EDAC scrub)

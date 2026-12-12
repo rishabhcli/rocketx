@@ -93,7 +93,7 @@ def mission_start(conn: Connection, *, kind: str, dest: str, az: float, payload:
                   kit_blueprint: str | None = None, kit_label: str | None = None,
                   vehicle_blueprint: str | None = None, spaceport: str | None = None,
                   kit_cost_usd: float | None = None, vehicle_cost_usd: float | None = None,
-                  company_name: str | None = None) -> dict:
+                  company_name: str | None = None, repair_parts_t: float = 0.0) -> dict:
     """A human launch request: missions row LM-H-<n>-0 in PLANNED (research/13 sections 1, 7.2, 8.2)."""
     if kind not in MISSION_KINDS:
         raise AdminError(f"--kind must be one of {MISSION_KINDS}")
@@ -131,6 +131,14 @@ def mission_start(conn: Connection, *, kind: str, dest: str, az: float, payload:
               "max_spend_usd": float(cap) if cap is not None else None, "requested_by": "human"}
     if payload in ("compute_kit", "power_kit"):
         params.update(kit_blueprint_id=kit_blueprint, kit_label=kit_label)
+    repair_parts_t = float(repair_parts_t or 0.0)
+    if repair_parts_t:
+        # LM-H-1-0's kit died at sso_polar from debris wear because auto_repair had no structural_parts.
+        if payload not in ("compute_kit", "power_kit"):
+            raise AdminError("--repair-parts-t needs a kit payload")
+        if not (0.0 < repair_parts_t <= MAX_REPAIR_PARTS_T) or not math.isfinite(repair_parts_t):
+            raise AdminError(f"--repair-parts-t must be in (0, {MAX_REPAIR_PARTS_T}] t (kit 10.1 t + parts <= 13.5 t)")
+        params["repair_parts_t"] = repair_parts_t
     t = db.now_ms()
     conn.execute(text("""
         INSERT INTO missions (mission_id, workflow, subject_ref, state, state_since_tick, attempt, params_json,
@@ -174,6 +182,9 @@ class PolicyBody(BaseModel):
     value: float
 
 
+MAX_REPAIR_PARTS_T = 3.3          # 13.5 t payload limit - 10.1 t kit (live catalog), rounded down
+
+
 class MissionBody(BaseModel):
     kind: str
     dest: str
@@ -185,6 +196,7 @@ class MissionBody(BaseModel):
     kit_cost_usd: float | None = None
     vehicle_cost_usd: float | None = None
     spaceport: str | None = None
+    repair_parts_t: float = 0.0
 
 
 def make_router(engine: Engine) -> APIRouter:
