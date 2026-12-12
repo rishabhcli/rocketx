@@ -15,6 +15,9 @@ from pathlib import Path
 from .flight_twin import FlightConfig
 from .params import program_hash as hash_source, render_source
 from .physics import DEFAULT_CAL, EARTH_NODES, Calibration
+# PredictionLedger lives in .ledger. It is not re-exported here yet: pricer/shots.py treats an import from api
+# as "the ledger exists" and its tests still expect it missing (S4 switches the import; docs/CHANGES.md).
+from .ledger import register_sweep_shots
 from .store import TwinRunStore
 from .sweep import run_seeds, summarize
 
@@ -107,3 +110,30 @@ def summary(run_id: str, db_url: str | None = None) -> dict:
     if row is None:
         raise TwinInputError(f"unknown run {run_id}")
     return row
+
+
+def twin_replay(calibration_id: str, constants: dict, *, requested_by_task: str | None = None,
+                db_url: str | None = None) -> dict:
+    """Engineer tool (research/14 §5.2): replay a calibration's stand case with candidate constants.
+    Writes one twin_runs row (kind calibration_replay); returns {run_id, verdict, within_tolerance, violations, ...}."""
+    from .calibrate import CalibrationError, twin_replay as _replay
+    try:
+        return _replay(calibration_id, constants, requested_by_task=requested_by_task, db_url=db_url)
+    except CalibrationError as e:
+        raise TwinInputError(str(e)) from None
+
+
+def register_flight_shots(run_id: str, batch_ref: str, db_url: str | None = None) -> list[str]:
+    """GO poll (research/13 §10.4): after run_flight(..., seeds=0..50, wind_shear_ms=live), register the `flight`
+    called shots on subject batch:m:<mission_id>:launch:<n>. Returns the PR ids ([] if registration failed)."""
+    return register_sweep_shots("flight", batch_ref, run_id, db_url)
+
+
+def register_weather_go_shots(run_id: str, stand_ref: str, db_url: str | None = None) -> list[str]:
+    """R6 caution check: register `weather_go` on subject stand:SR-n from the sweep at the caution shear."""
+    return register_sweep_shots("weather_go", stand_ref, run_id, db_url)
+
+
+def caution_shear_ms(live_shear_ms: float) -> float:
+    """The R6 caution stand's wind_shear_ms: max(1.25 x live, live + 5) (research/05 §6)."""
+    return max(1.25 * live_shear_ms, live_shear_ms + 5.0)
