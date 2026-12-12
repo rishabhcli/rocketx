@@ -110,3 +110,31 @@ def test_sso_quote_preserves_cushion_and_cannot_be_used_after_staleness(quoted):
     conn.execute(text("INSERT INTO stream_cursor (id, stream_epoch, last_seq, last_tick, updated_ms) VALUES (1, 0, 130, 130, 1)"))
     [stale] = opportunities.compute_options(conn)
     assert not stale["eligible"] and stale["cost_usd"] is None
+
+
+def _kit_mission(conn, mid, state, **params):
+    seed(conn, "missions", mission_id=mid, workflow="launch_mission", subject_ref=mid, state=state,
+         state_since_tick=90, params_json=json.dumps({"payload_kind": "compute_kit", **params}),
+         created_ms=1, updated_ms=1)
+
+
+def _repeat_holds(conn):
+    return [r for r in opportunities.compute_options(conn)[0]["hold_reasons"] if "before repeating" in r]
+
+
+def test_a_kit_mission_that_failed_before_launch_is_not_a_repeat(quoted):
+    # live LM-D-51-0: FAILED at the build step (receipt:9:4499), no kit ever flew; it held the first kit forever
+    _kit_mission(quoted, "LM-D-51-0", "FAILED", last_error="build receipt not ok")
+    assert _repeat_holds(quoted) == []
+
+
+@pytest.mark.parametrize("state,params", [
+    ("FAILED", {"flight_ref": "flight:flt-1"}),     # flew, then lost or failed to deploy
+    ("COMPLETE", {"flight_ref": "flight:flt-2"}),
+    ("OPERATING", {}),
+    ("DEPLOYED", {}),
+    ("LOST", {}),
+])
+def test_a_kit_that_flew_still_makes_the_next_one_a_repeat(quoted, state, params):
+    _kit_mission(quoted, "LM-D-9-0", state, **params)
+    assert len(_repeat_holds(quoted)) == 2
