@@ -184,7 +184,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
     const m = e.money, stale = lastTick != null && e.tick != null && lastTick - e.tick > 10;
     for (const id of ['p-nev', 'p-cash', 'p-rev']) $(id).classList.toggle('stale', stale || e.tick == null);
     const ch = m.nev_change_usd;
-    set('nevp', e.tick == null ? empty('No NEV samples yet.') :
+    set('nevp', e.tick == null || m.nev_usd == null ? empty('NEV not available yet.') :
       '<div class="big">' + money(m.nev_usd) + '</div>' +
       (ch != null ? '<div class="delta ' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '+' : '−') + money(Math.abs(ch)) +
         (m.nev_change_pct != null ? ' (' + m.nev_change_pct.toFixed(1) + '%)' : '') + ' since start</div>' : '') +
@@ -193,7 +193,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
       '<div class="sub">blue NEV · grey cash · as of tick ' + esc(e.tick) + '</div>');
     const free = m.free_cash_usd, run = m.runway_ticks_to_reserve;
     const fcls = free < 0 ? 'money-red' : '', rcls = run != null && run < 600 ? 'money-amber' : '';
-    set('cash', e.tick == null ? empty('No cash data yet.') :
+    set('cash', e.tick == null || m.cash_usd == null ? empty('No cash data yet.') :
       row('cash', money(m.cash_usd)) + row('debt', money(m.debt_usd)) + row('reserve floor', money(m.reserve_floor_usd)) +
       row('committed to missions', money(m.committed_missions_usd)) +
       row('escrow (orders + RFP bonds)', money(m.escrow_orders_usd + m.escrow_rfp_bonds_usd)) +

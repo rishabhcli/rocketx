@@ -262,9 +262,11 @@ def observe_stand(c: Connection, p: dict) -> Obs | None:
 def observe_flight(c: Connection, p: dict) -> Obs | None:
     """flight: the first flight_playback (flight_logs) of the launched assembly after the launch batch was sent."""
     for asm, _dest, sent_tick in _launch_assemblies(c, p["subject_ref"]):
+        if sent_tick is None:   # launch not sent yet: an older flight of this vehicle must not be used
+            continue
         f = c.execute(text("""SELECT * FROM flight_logs WHERE assembly_id = :a AND tick >= :t
                               ORDER BY tick, flight_id"""),
-                      {"a": asm, "t": sent_tick if sent_tick is not None else -1}).mappings().first()
+                      {"a": asm, "t": sent_tick}).mappings().first()
         if f is None:
             continue
         value = _flight_metric(p["metric"], dict(f))
@@ -281,12 +283,16 @@ def _operating_tick(c: Connection, subject_ref: str) -> int | None:
                                  WHERE mission_id = :m AND to_state = 'OPERATING'"""), {"m": mid}).scalar()
     if subject_ref.startswith("asset:"):
         asm = subject_ref[len("asset:"):]
-        like = f"%{asm}%"
+        # Exact id only: match it as a quoted JSON string, with LIKE wildcards (_ and %) escaped,
+        # so asm_kit_1 never matches asm_kit_10.
+        esc = asm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        like = f'%"{esc}"%'
         return c.execute(text("""
             SELECT min(e.tick) FROM mission_events e JOIN missions m ON m.mission_id = e.mission_id
             WHERE e.to_state = 'OPERATING' AND m.workflow = 'launch_mission'
-              AND (m.params_json LIKE :like OR e.detail_json LIKE :like OR m.subject_ref LIKE :like)"""),
-            {"like": like}).scalar()
+              AND (m.subject_ref = :asm OR m.subject_ref = :aref
+                   OR m.params_json LIKE :like ESCAPE '\\' OR e.detail_json LIKE :like ESCAPE '\\')"""),
+            {"asm": asm, "aref": subject_ref, "like": like}).scalar()
     return None
 
 
@@ -316,7 +322,8 @@ def _payback_inputs(c: Connection, p: dict):
     if not p["basis_ref"].startswith(prefix):
         return None
     capex = c.execute(text("""SELECT capex_usd FROM payback_rows WHERE option_key = :k
-                              ORDER BY CASE WHEN tick <= :t THEN 0 ELSE 1 END, tick DESC LIMIT 1"""),
+                              ORDER BY CASE WHEN tick <= :t THEN 0 ELSE 1 END,
+                                       CASE WHEN tick <= :t THEN -tick ELSE tick END LIMIT 1"""),
                       {"k": p["basis_ref"][len(prefix):], "t": p["made_tick"]}).scalar()
     if capex is None:
         return None

@@ -314,3 +314,26 @@ def test_boot_with_existing_epoch_reset_and_evicted_rows_takes_exactly_one_compa
         clock.t += 5
         world.step()
     assert server.count("/v1/company/telemetry") == 1
+
+
+def test_paid_compact_timeout_is_not_retried_and_counts_against_the_window(engine):
+    """A timed-out paid pull may have been charged: send it once, then wait out the 32-tick window."""
+    calls = []
+
+    def handler(req):
+        if req.url.path == "/v1/company/telemetry":
+            calls.append(req)
+            raise httpx.ReadTimeout("slow", request=req)
+        return httpx.Response(200, json={"tick": 0})
+
+    clock = FakeClock()
+    client = wc.make_client(BASE, TOKEN, transport=httpx.MockTransport(handler))
+    world = wc.WorldCache(engine, client, clock=clock)
+    _gap(engine, "g1", "evicted", 1)
+    for t in range(100, 131):
+        with engine.begin() as c:
+            db.advance_cursor(c, 0, t, t, at_ms=1)
+        clock.t += 5
+        world.step()
+    assert len(calls) == 1
+    client.close()

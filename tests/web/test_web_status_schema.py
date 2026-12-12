@@ -115,3 +115,16 @@ def test_populated_db_matches_contract_and_values(client, engine):
     assert (gp["polls"], gp["go"], gp["hold"], gp["nogo_caught"], gp["launches_after_go"]) == (2, 1, 1, 1, 1)
     assert gp["latest"]["votes"] == [{"station": "lint", "vote": "go", "ref": "qual:Q-1"}]
     assert body["chaos"]["last"]["verdict"] == "pass"
+
+
+def test_go_poll_counts_each_mission_once(client, engine):
+    """go, hold, go, then LAUNCHED and FAILED: one launch after GO and one failure, not two."""
+    with engine.begin() as c:
+        for pid, tick, dec in (("GP-1", 10, "go"), ("GP-2", 11, "hold"), ("GP-3", 12, "go")):
+            c.execute(text("INSERT INTO go_polls VALUES (:p, 'LM-1', :t, :d, '[]', '[]', 'clear', NULL, :n)"),
+                      {"p": pid, "t": tick, "d": dec, "n": NOW + tick})
+        for seq, tick, st in ((1, 13, "LAUNCHED"), (2, 20, "FAILED")):
+            c.execute(text("INSERT INTO mission_events VALUES ('LM-1', :s, :t, 'X', :st, 'receipt', NULL, NULL, '{}', :n)"),
+                      {"s": seq, "t": tick, "st": st, "n": NOW})
+    gp = client.get("/status").json()["go_poll"]
+    assert (gp["launches_after_go"], gp["failures_after_go"], gp["nogo_caught"]) == (1, 1, 1)

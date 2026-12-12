@@ -92,6 +92,7 @@ class WorldCache:
         self._catalog_done = False
         self._catalog_retry_at = 0.0
         self._next_trigger_poll = 0.0
+        self._compact_tried_tick: int | None = None   # last paid compact attempt, success or not
 
     def __repr__(self) -> str:
         return "WorldCache()"
@@ -217,20 +218,26 @@ class WorldCache:
                                         {"since": since}).scalar() or 0)
         if not gaps and not unconfirmed:
             return 0
-        body = self._get("/v1/company/telemetry", params={"compact": "1"})  # ?compact=1 (P:343)
+        # A failed attempt still counts against the window: a timed-out request may have been served
+        # and charged, so we never re-send a paid pull within 32 ticks of the last attempt.
+        if self._compact_tried_tick is not None and 0 <= tick - self._compact_tried_tick < COMPACT_MIN_TICKS:
+            return 0
+        self._compact_tried_tick = tick
+        started = self.clock.now_ms()   # watermark: triggers detected after the request was sent still count
+        body = self._get("/v1/company/telemetry", params={"compact": "1"}, paid=True)  # ?compact=1 (P:343)
         if body is None:
             return 0
         # cost_usd 0: one pull per 32 ticks stays inside the free 2 compact / 16 ticks (P:627).
         # [CONFIRM] whether the response reports a charged fee field; none is documented.
         # [CONFIRM] whether the compact body carries a tick; we use the cursor tick.
-        self._insert_world(tick, "telemetry_compact", body, cost_usd=0.0)
+        self._insert_world(tick, "telemetry_compact", body, cost_usd=0.0, at=started)
         log.info("compact snapshot at tick %d (gaps=%d unconfirmed=%d)", tick, gaps, unconfirmed)
         return 1
 
     # ---- helpers -------------------------------------------------------------------
 
-    def _insert_world(self, tick: int, source: str, body, cost_usd: float) -> None:
-        at = self.clock.now_ms()
+    def _insert_world(self, tick: int, source: str, body, cost_usd: float, at: int | None = None) -> None:
+        at = self.clock.now_ms() if at is None else at
         with self.engine.begin() as c:
             c.execute(text("""INSERT INTO world_snapshots (snapshot_id, tick, source, cost_usd, payload_json, fetched_ms)
                               VALUES (:id, :t, :s, :cost, :p, :ms)"""),
@@ -240,10 +247,12 @@ class WorldCache:
     def _redact(self, s: str) -> str:
         return s.replace(self._secret, "<redacted>") if self._secret else s
 
-    def _get(self, path: str, params: dict | None = None):
+    def _get(self, path: str, params: dict | None = None, paid: bool = False):
         """GET with the portal's retry rules. Returns the JSON body, or None after logging a failure.
 
         Raises FatalError on 401/403 (a bad token will not heal by retrying).
+        paid=True (metered pulls): retry only when the request provably never reached the server
+        (connect errors) or was refused with 429; a timeout or 5xx may already have been charged.
         """
         for attempt in range(len(BACKOFF_S) + 1):
             last_try = attempt == len(BACKOFF_S)
@@ -251,7 +260,7 @@ class WorldCache:
                 resp = self.client.get(path, params=params)
             except httpx.TransportError as e:
                 log.warning("GET %s failed: %s: %s", path, type(e).__name__, self._redact(str(e)))
-                if last_try:
+                if last_try or (paid and not isinstance(e, httpx.ConnectError)):
                     return None
                 self.clock.sleep(BACKOFF_S[attempt])
                 continue
@@ -259,7 +268,7 @@ class WorldCache:
             if status in FATAL_STATUSES:
                 raise FatalError(f"GET {path} -> HTTP {status}")
             if status in RETRY_STATUSES:
-                if last_try:
+                if last_try or (paid and status != 429):
                     log.warning("GET %s -> HTTP %d, giving up after %d attempts", path, status, attempt + 1)
                     return None
                 wait = BACKOFF_S[attempt]

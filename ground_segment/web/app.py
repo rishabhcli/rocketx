@@ -250,7 +250,8 @@ def _go_poll(c) -> dict:
                       "WHERE to_state IN ('LAUNCHED', 'FAILED') GROUP BY mission_id, to_state"):
         first_tick[(e.mission_id, e.to_state)] = int(e.tick)
     count = {"go": 0, "no_go": 0, "hold": 0}
-    nogo_caught = launches = failures = 0
+    nogo_caught = 0
+    launched_after_go: set[str] = set()     # counted per mission, however many GO polls it had
     for i, p in enumerate(polls):
         count[p.decision] += 1
         later = polls[i + 1:]
@@ -259,9 +260,10 @@ def _go_poll(c) -> dict:
         if p.decision == "go":
             launched = first_tick.get((p.mission_id, "LAUNCHED"))
             if launched is not None and launched >= int(p.tick):
-                launches += 1
-                if first_tick.get((p.mission_id, "FAILED"), -1) >= launched:
-                    failures += 1
+                launched_after_go.add(p.mission_id)
+    launches = len(launched_after_go)
+    failures = sum(1 for m in launched_after_go
+                   if first_tick.get((m, "FAILED"), -1) >= first_tick[(m, "LAUNCHED")])
     latest = None
     if polls:
         p = polls[-1]
