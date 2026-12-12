@@ -1,6 +1,8 @@
 """A kit mission whose directive carried no kit_blueprint_id / kit_label (live LM-D-51-0: the Strategist's schema has
 neither field) takes the blueprint from the site program's envelope and the research/13 §7.2 label
-"<Company>-Compute-01", and persists both; with no blueprint anywhere it holds instead of building a null blueprint."""
+"<Company>-Compute-01", and persists both; with no blueprint anywhere it holds instead of building a null blueprint.
+The missions here are operator-started: a directive compute mission is now automated and carries the kit blueprint
+pinned by its investment review (daemon/investment.py), so it never reaches these defaults."""
 import json
 
 from ground_segment.daemon.workflow import SqlWorkflows
@@ -8,8 +10,9 @@ from test_daemon_launch_mission import Sim, engine, q, tick  # noqa: F401  (engi
 
 PARAMS = {"build_attempt": 1, "committed_usd": 0.0, "destination_node": "sso_polar", "kit_blueprint_id": None,
           "kit_label": None, "launch_azimuth_deg": -15.0, "max_spend_usd": 900000, "mission_kind": "compute_sat",
-          "payload_kind": "compute_kit", "requested_by": "directive:D-51", "spaceport_id": "earth_esrange",
-          "vehicle_assembly_id": "asm_starter_lifter_1", "vehicle_blueprint_id": "bp_starter_lifter_mk1"}
+          "payload_kind": "compute_kit", "requested_by": "operator", "spaceport_id": "earth_esrange",
+          "vehicle_assembly_id": "asm_starter_lifter_1", "vehicle_blueprint_id": "bp_starter_lifter_mk1",
+          "kit_cost_usd": 100000.0}  # a build needs a positive quote (policy R4)
 
 
 def _program(engine, h, mode, status, env):
@@ -22,8 +25,7 @@ def _program(engine, h, mode, status, env):
 
 def _start(engine):
     with engine.begin() as c:
-        SqlWorkflows().start(c, "launch_mission", "LM-D-51-0", "LM-D-51-0", dict(PARAMS), start_tick=50,
-                             directive_id="D-51")
+        SqlWorkflows().start(c, "launch_mission", "LM-D-51-0", "LM-D-51-0", dict(PARAMS), start_tick=50)
 
 
 def test_null_kit_fields_come_from_the_site_envelope_and_the_contract_label(engine, monkeypatch):

@@ -53,7 +53,9 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
     has_kit = params.get("payload_kind") in ("compute_kit", "power_kit") and not params.get("kit_dropped")
     flights = [p for p in programs if _flight_fits(p, params)]
     sites = [p for p in programs if p["mode"] == "site"
-             and p["envelope"].get("blueprint_id") in (None, params.get("kit_blueprint_id"))
+             # No kit blueprint yet: any site program may supply the default (kit_blueprint_default below).
+             and (params.get("kit_blueprint_id") is None
+                  or p["envelope"].get("blueprint_id") in (None, params.get("kit_blueprint_id")))
              and p["envelope"].get("destination_node") in (None, params.get("destination_node"))]
     if auto:
         flights = [p for p in flights if p["hash"] == params.get("flight_program_hash")]
