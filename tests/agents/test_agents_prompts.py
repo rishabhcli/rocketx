@@ -17,7 +17,7 @@ UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "mu
 
 def test_committed_prompt_files_match_a_fresh_build():
     built = pa.build_all()
-    assert set(p.name for p in built) == {f"{i}{ext}" for i in V1 for ext in (".md", ".schema.json")}
+    assert set(p.name for p in built) == {f"{i}{ext}" for i in V1 for ext in (".md", ".schema.json")} | {"tools.json"}
     for path, content in built.items():
         assert path.read_text() == content, f"{path} is stale: run python -m tools.prompt_release --build"
 

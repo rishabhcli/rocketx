@@ -266,15 +266,17 @@ class Gateway:
 
     @staticmethod
     def _run_tool(block, impls: Mapping[str, Callable[[dict], dict]]) -> dict:
+        def error(code: str, message: str) -> dict:
+            return {"type": "tool_result", "tool_use_id": block.id, "is_error": True,
+                    "content": db.dumps_json({"error": {"code": code, "message": message}})}
         impl = impls.get(block.name)
         if impl is None:
-            return {"type": "tool_result", "tool_use_id": block.id, "content": f"unknown tool {block.name}",
-                    "is_error": True}
+            return error("not_found", f"unknown tool {block.name}")
         try:
             out = impl(dict(block.input))
         except Exception as e:  # bounds and validation errors go back to the model (research/14 §5.1)
-            return {"type": "tool_result", "tool_use_id": block.id, "content": f"{type(e).__name__}: {e}",
-                    "is_error": True}
+            code = e.code if isinstance(getattr(e, "code", None), str) else "internal"
+            return error(code, getattr(e, "message", None) or str(e) or type(e).__name__)
         return {"type": "tool_result", "tool_use_id": block.id, "content": db.dumps_json(out)}
 
     @staticmethod

@@ -137,6 +137,7 @@ def test_rules_engineer_triggers(tmp_path):
     assert "fe:sha256:bb:G2" not in k
     assert "fe:sha256:old:G1" not in k  # older than the card's 300-tick deadline
     assert "fe:flight:flt-0007" in k and "fe:flight:flt-0008" not in k
+    assert k["fe:flight:flt-0007"]["priority"] == 1 and k["fe:sha256:aa:G2"]["priority"] == 2
     assert k["cal:CAL-1"]["kind"] == "calibration_diagnosis" and k["cal:CAL-1"]["priority"] == 1
     assert k["se:q:sha256:cc:high_heat"]["mode"] == "site"
     assert k["se:asm-9:8"]["priority"] == 0

@@ -21,7 +21,7 @@ from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
 
-from . import cards, digest
+from . import cards, digest, tools
 from .gateway import Gateway, GatewayResult
 from .router import Router
 from .spawner import Spawner, current_tick
@@ -42,11 +42,11 @@ class Worker:
     _lease_lock = threading.Lock()  # one agents process: R10 counting and leasing are serialized here
 
     def __init__(self, engine: Engine, gateway: Gateway, spawner: Spawner, router: Router, *, worker_id: str,
-                 toolsets: Mapping[str, tuple[list[dict], Mapping[str, Callable[[dict], dict]]]] | None = None,
-                 clock: Callable[[], int] = db.now_ms):
+                 toolsets=None, clock: Callable[[], int] = db.now_ms):
+        """toolsets: a mapping prompt_id -> (definitions, impls), or a callable (prompt_id, task) -> that or None."""
         self.engine, self.gateway, self.spawner, self.router = engine, gateway, spawner, router
         self.worker_id = worker_id
-        self.toolsets = dict(toolsets or {})
+        self.toolsets = toolsets if callable(toolsets) else dict(toolsets or {})
         self.clock = clock
         self._backoff: dict[str, float] = {}
 
@@ -124,7 +124,8 @@ class Worker:
                       messages=[{"role": "user", "content": [{"type": "text", "text": digest_text}]}],
                       schema=json.loads(prompt.schema_json), max_tokens=card.max_tokens,
                       priority=int(task["priority"]), canary=int(task["canary"]))
-        toolset = self.toolsets.get(task["prompt_id"])
+        toolset = (self.toolsets(task["prompt_id"], task) if callable(self.toolsets)
+                   else self.toolsets.get(task["prompt_id"]))
         if card.looping and toolset:
             result = self.gateway.complete_with_tools(**common, tools=toolset[0], tool_impls=toolset[1],
                                                       max_tool_calls=card.tool_cap)
@@ -181,6 +182,8 @@ async def run(engine: Engine, gateway: Gateway, *, n_workers: int = cards.GLOBAL
     spawner = Spawner()
     router = Router(spawner)
     base = f"{socket.gethostname()}:{os.getpid()}"
+    if toolsets is None:
+        toolsets = lambda prompt_id, task: tools.toolset_for(engine, prompt_id, task)  # noqa: E731
     workers = [Worker(engine, gateway, spawner, router, worker_id=f"{base}:w{i}", toolsets=toolsets)
                for i in range(n_workers)]
     stop = asyncio.Event()

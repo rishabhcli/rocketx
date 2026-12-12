@@ -203,7 +203,7 @@ class Spawner:
             yield ("engineer.flight", f"fe:flight:{f.flight_id}",
                    {"trigger": "flight_fail", "flight_id": f.flight_id, "evidence": [f"flight:{f.flight_id}"],
                     "task": f"Flight {f.flight_id} failed with outcome {f.outcome}. Produce a ParamPatch. "
-                            "Fix round 1."}, None)
+                            "Fix round 1."}, 1)  # R13 blocks relaunch until a newer program releases (F1: P1)
         for cal in conn.execute(text("SELECT calibration_id, hitl_qual_ref FROM twin_calibrations "
                                      "WHERE verdict = 'out_of_tolerance' ORDER BY created_ms")):
             yield ("engineer.calibration", f"cal:{cal.calibration_id}",
