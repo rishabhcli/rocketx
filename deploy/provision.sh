@@ -51,8 +51,8 @@ else
     --storage-size 32 --version 16 --admin-user gsadmin --admin-password "$PG_PASS" --public-access 0.0.0.0 \
     --yes -o none
 fi
-az postgres flexible-server db show -g "$RG" -s "$PG" -d gs -o none 2>/dev/null \
-  || { step "database gs"; az postgres flexible-server db create -g "$RG" -s "$PG" -d gs -o none; }
+az postgres flexible-server db show -g "$RG" -s "$PG" -n gs -o none 2>/dev/null \
+  || { step "database gs"; az postgres flexible-server db create -g "$RG" -s "$PG" -n gs -o none; }
 
 if az acr show -g "$RG" -n "$ACR" -o none 2>/dev/null; then
   step "registry $ACR exists"
