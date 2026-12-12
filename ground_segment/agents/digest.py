@@ -82,6 +82,14 @@ def _strategist(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dic
                                           WHERE status IN ('released', 'qualifying') AND mode = 'flight'
                                           ORDER BY CASE WHEN status = 'released' THEN 0 ELSE 1 END, created_ms DESC
                                           LIMIT 3"""))] or ["none"]
+    # D-S4b: the kit's site program (its autonomy). Without it the Strategist read "no released site program"
+    # and would not start a compute mission even after QP-6 released site-fdir-v4 live.
+    out.append("## site programs, released or qualifying (D-S4b)")
+    out += [f"{r.program_hash} {r.status} {r.phase} {r.name} envelope {r.envelope_json}"
+            for r in conn.execute(text("""SELECT program_hash, status, phase, name, envelope_json FROM programs
+                                          WHERE status IN ('released', 'qualifying') AND mode = 'site'
+                                          ORDER BY CASE WHEN status = 'released' THEN 0 ELSE 1 END, created_ms DESC
+                                          LIMIT 3"""))] or ["none"]
     out.append("## payback table, latest computation (D-S5)")
     from ground_segment.pricer import store
     from ground_segment.pricer.priorities import recommend

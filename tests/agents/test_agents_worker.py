@@ -186,7 +186,8 @@ def test_strategist_digest_trend_programs_payback_and_swarm(tmp_path):
                                          "metric:payback:power_leo"))
     assert i1 < i2 < i3 and "stale_row" not in txt
     assert "sha256:aa released" in txt and "sha256:bb qualifying" in txt
-    assert "sha256:cc" not in txt and "sha256:dd" not in txt
+    assert "sha256:cc" not in txt
+    assert "sha256:dd released site fdir" in txt.split("(D-S4b)")[1]  # site programs have their own section
     assert "A-1 R3 Lock CAL-1 deadline 920" in txt and "R4 1" in txt
     for section in ("(D-S1)", "(D-S4)", "(D-S5)", "(D-S7)", "(D-S9a)", "(D-S9b)", "(D-S10)", "(D-S11)"):
         assert section in txt
