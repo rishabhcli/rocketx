@@ -60,3 +60,9 @@ The direct worst case was already small (a fully stranded $400k book at 0.5× sc
 | 5 | **One combined cash rule**: cash − cost − debt − mission budgets ≥ reserve | `risk._cash_after` |
 
 Inputs the daemon must supply: `committed_usd` (sum of `max_spend_usd` minus spent over non-terminal `missions`), `revenue_assets` (healthy assets with revenue in the last N ticks), `desk_pnl_usd` (scorer), `open_rfps` / `rfp_commitments_usd` (`commitments` rows with source 'rfp' and status open/at_risk), `vehicle_free`, `mission_pending` (any `batches` row for an `m:` key in `pending`).
+
+## Inputs are wired (Dec 12)
+
+`ground_segment/desk/inputs.py` builds every desk input from the shared DB (read-only); its docstring maps each input to its table and owner. Still open with the owners:
+- **Catherine (S1):** run the desk (`inputs.load` → `desk.tick`) inside the daemon, or as a supervisor child that hands its batches to the daemon. The desk must not write `batches` itself (single writer). Mission budgets need `params_json.max_spend_usd` and `spent_usd` on `launch_mission` / `capex` rows; RFP commitments need `obligation_json.bond_usd` and `delivery_cost_usd`.
+- **AVemmos (S5):** `market_snapshots` sources `orderbook`, `rfps`, `p2p_listings`, `macro`, `leaderboard`, and a `state` / `telemetry_full` snapshot whose `inventories` gives custody [CONFIRM field].

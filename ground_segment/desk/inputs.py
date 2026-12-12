@@ -1,0 +1,255 @@
+"""Build the desk's inputs from the shared DB (read-only). No HTTP, no writes.
+
+    from ground_segment.desk import inputs, desk
+    with engine.begin() as conn:
+        di = inputs.load(conn, our_company="co-...")
+    result = desk.tick(di.snapshots, di.context, di.config, di.book,
+                       our_company=di.our_company, our_orders=di.our_orders,
+                       mission_pending=di.mission_pending, match_end_tick=di.match_end_tick)
+
+Where each input comes from (single writers, research/13 §3.5):
+| Desk input | Table (writer) |
+| --- | --- |
+| orderbooks, rfps, listings, macro, leaderboard, data_tick | market_snapshots (world, S5) |
+| our_orders, exposure, resting order count | orders (world, S5) |
+| desk P&L | fills (ingest, S1): our_side + price + quantity |
+| dm_rows (quarantined) | dm_inbox (ingest, S1) |
+| cash, debt, tick | telemetry (ingest, S1) |
+| custody, export holdings | world_snapshots 'state' / 'telemetry_full' inventories (world, S5) [CONFIRM field] |
+| link_ok | assembly_telemetry.link_tier (ingest, S1) |
+| committed_usd, vehicle_free, revenue_assets | missions (daemon, S1) |
+| mission_pending | batches with an m: key in 'pending' (daemon, S1) |
+| open_rfps, rfp_commitments | commitments (daemon) + rfps.my_bid (world) |
+| bands, halt, tier2_unlocked, reserve, autonomy_level | policy_params (daemon) |
+| rfp_costs | payback_rows lane e_rfp (pricer, S4) |
+Fields marked [CONFIRM] depend on live payload shapes; each lookup is in one helper below.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+from sqlalchemy import text
+from sqlalchemy.engine import Connection
+
+from . import constants as C
+from .desk import Snapshots
+from .playbook import Context
+from .pricer import Band
+from .risk import Book, DeskConfig
+from .snapshots import macro as parse_macro
+
+TERMINAL = ("COMPLETE", "FAILED", "PARKED", "CANCELED", "SETTLED", "DEFAULTED", "LOST", "NO_BID", "REJECTED",
+            "DECLINED", "OPERATING")   # OPERATING missions no longer hold unspent budget
+OPEN_ORDER = ("open", "resting", "partially_filled")
+
+
+@dataclass
+class DeskInputs:
+    snapshots: Snapshots
+    context: Context
+    book: Book
+    config: DeskConfig
+    our_orders: list[dict]
+    our_company: str | None
+    mission_pending: bool
+    match_end_tick: int | None
+    notes: list[str] = field(default_factory=list)   # what was missing, for the trace
+
+
+def _j(s):
+    try:
+        return json.loads(s) if s else None
+    except ValueError:
+        return None
+
+
+def _latest_market(conn, source: str, at_or_before: int | None = None):
+    q = "SELECT tick, payload_json FROM market_snapshots WHERE source = :s"
+    if at_or_before is not None:
+        q += " AND tick <= :t"
+    row = conn.execute(text(q + " ORDER BY tick DESC, fetched_ms DESC LIMIT 1"),
+                       {"s": source, "t": at_or_before}).first()
+    return (int(row[0]), _j(row[1]) or {}) if row else (None, None)
+
+
+def _policy(conn) -> dict[str, float]:
+    return {r[0]: r[1] for r in conn.execute(text("SELECT param_name, param_value FROM policy_params"))}
+
+
+def _orderbooks(payload: dict | None) -> dict[tuple[str, str], dict]:
+    """Group a whole-market orderbook payload into one payload per (node, commodity)."""
+    if not payload:
+        return {}
+    rows = payload.get("orders")
+    if rows is None:
+        rows = [dict(o, side="buy") for o in payload.get("bids", [])] + \
+               [dict(o, side="sell") for o in payload.get("asks", [])]
+    out: dict[tuple[str, str], dict] = {}
+    for o in rows:
+        node = o.get("node_id", payload.get("node_id"))
+        com = o.get("commodity", payload.get("commodity"))
+        if node and com:
+            out.setdefault((node, com), {"orders": [], "node_id": node, "commodity": com})["orders"].append(o)
+    return out
+
+
+def _inventories(conn) -> dict[tuple[str, str], float]:
+    """(node, commodity) -> tonnes we hold, from the newest state/telemetry_full snapshot. [CONFIRM field]"""
+    row = conn.execute(text("""SELECT payload_json FROM world_snapshots WHERE source IN ('state', 'telemetry_full')
+                               ORDER BY tick DESC, fetched_ms DESC LIMIT 1""")).first()
+    inv = (_j(row[0]) or {}).get("inventories") if row else None
+    out: dict[tuple[str, str], float] = {}
+    if isinstance(inv, dict):
+        for node, coms in inv.items():
+            if isinstance(coms, dict):
+                for com, t in coms.items():
+                    try:
+                        out[(node, com)] = float(t)
+                    except (TypeError, ValueError):
+                        pass
+    elif isinstance(inv, list):
+        for r in inv:
+            if isinstance(r, dict) and r.get("node_id") and r.get("commodity"):
+                out[(r["node_id"], r["commodity"])] = float(r.get("quantity_t", r.get("tonnes", 0)) or 0)
+    return out
+
+
+def _bands(policy: dict[str, float]) -> dict[tuple[str, str], Band]:
+    """policy_params band_<node>_<commodity>_floor / _ceiling (research/13 §8.2)."""
+    raw: dict[tuple[str, str], dict] = {}
+    for name, val in policy.items():
+        if not name.startswith("band_") or not (name.endswith("_floor") or name.endswith("_ceiling")):
+            continue
+        body, edge = name[5:].rsplit("_", 1)
+        com = next((c for c in sorted(C.COMMODITIES, key=len, reverse=True) if body.endswith("_" + c)), None)
+        if com:
+            raw.setdefault((body[: -len(com) - 1], com), {})[edge] = float(val)
+    return {k: Band(v.get("floor", float("inf")), v.get("ceiling", 0.0)) for k, v in raw.items()}
+
+
+def _desk_pnl(conn, last_prices: dict[tuple[str, str], float]) -> float:
+    """Cash from our fills (sells +, buys -, 0.5% fee each way) plus held net inventory marked to the
+    last traded price (or at cost when no price is known)."""
+    pnl, net = 0.0, {}
+    for node, com, side, px, q in conn.execute(text(
+            "SELECT node_id, commodity, our_side, price_usd, quantity_t FROM fills WHERE our_side IN ('buy','sell')")):
+        notional = px * q
+        if side == "buy":
+            pnl -= notional * (1 + C.P2P_FEE)
+            n = net.setdefault((node, com), [0.0, 0.0]); n[0] += q; n[1] += notional
+        else:
+            pnl += notional * (1 - C.P2P_FEE)
+            n = net.setdefault((node, com), [0.0, 0.0]); n[0] -= q; n[1] -= notional
+    for pair, (q, cost) in net.items():
+        if q > 0:
+            px = last_prices.get(pair, cost / q if q else 0.0)
+            pnl += q * px
+    return pnl
+
+
+def load(conn: Connection, our_company: str | None = None, match_end_tick: int | None = None,
+         macro_lookback: int = 100, leaderboard_lookback: int = 300) -> DeskInputs:
+    notes: list[str] = []
+    pol = _policy(conn)
+    tel = conn.execute(text("SELECT tick, cash_usd, credit_debt_usd FROM telemetry "
+                            "ORDER BY tick DESC, stream_epoch DESC LIMIT 1")).first()
+    tick = int(tel[0]) if tel else 0
+    if not tel:
+        notes.append("no telemetry yet")
+
+    # Public market data (world cache)
+    ob_tick, ob = _latest_market(conn, "orderbook")
+    rf_tick, rfps = _latest_market(conn, "rfps")
+    _, listings = _latest_market(conn, "p2p_listings")
+    mc_tick, macro = _latest_market(conn, "macro")
+    _, macro_past = _latest_market(conn, "macro", (mc_tick or 0) - macro_lookback) if mc_tick else (None, None)
+    lb_tick, lb = _latest_market(conn, "leaderboard")
+    _, lb_past = _latest_market(conn, "leaderboard", (lb_tick or 0) - leaderboard_lookback) if lb_tick else (None, None)
+    data_ticks = [t for t in (ob_tick, rf_tick, mc_tick, lb_tick) if t is not None]
+    dms = [{"id": r[0], "sender_id": r[1], "topic": r[2], "body": r[3]} for r in conn.execute(text(
+        "SELECT dm_id, sender_id, topic, body_text FROM dm_inbox WHERE tick >= :t ORDER BY tick"), {"t": tick - 16})]
+    snaps = Snapshots(orderbooks=_orderbooks(ob), rfps=rfps, listings=listings, macro=macro, macro_past=macro_past,
+                      leaderboard=lb, leaderboard_past=lb_past, dm_rows=dms,
+                      data_tick=max(data_ticks) if data_ticks else None)
+
+    last_prices = {}
+    for t in (ob or {}).get("recent_trades", []):
+        if t.get("node_id") and t.get("commodity") and t.get("price") is not None:
+            last_prices[(t["node_id"], t["commodity"])] = float(t["price"])
+
+    # Our orders (world cache)
+    orders = [dict(r) for r in conn.execute(text(
+        "SELECT order_id, node_id, commodity, side, limit_price_usd, quantity_t, remaining_t, status, updated_tick "
+        "FROM orders")).mappings()]
+    open_orders = [o for o in orders if o["status"] in OPEN_ORDER]
+    exposure: dict[tuple[str, str], float] = {}
+    for o in open_orders:
+        if o["side"] == "buy":
+            q = o["remaining_t"] if o["remaining_t"] is not None else o["quantity_t"]
+            exposure[(o["node_id"], o["commodity"])] = exposure.get((o["node_id"], o["commodity"]), 0.0) + \
+                o["limit_price_usd"] * q * (1 + C.P2P_FEE)
+
+    # Missions (daemon)
+    committed, active_launch, revenue_assets = 0.0, False, 0
+    for wf, state, params in conn.execute(text("SELECT workflow, state, params_json FROM missions WHERE canary = 0")):
+        p = _j(params) or {}
+        if wf == "asset_care" and state == "OPERATING":
+            revenue_assets += 1
+        if state in TERMINAL:
+            continue
+        if wf == "launch_mission":
+            active_launch = True
+        if wf in ("launch_mission", "capex"):
+            committed += float(p.get("max_spend_usd") or 0) - float(p.get("spent_usd") or 0)
+    pending = conn.execute(text("SELECT count(*) FROM batches WHERE batch_id LIKE 'm:%' AND status = 'pending'")
+                           ).scalar() or 0
+
+    # RFP commitments (daemon) and our open bids (world)
+    rfp_commit, open_rfps = 0.0, 0
+    for (ob_json,) in conn.execute(text("SELECT obligation_json FROM commitments "
+                                        "WHERE source = 'rfp' AND status IN ('open', 'at_risk')")):
+        o = _j(ob_json) or {}
+        rfp_commit += float(o.get("bond_usd", 0) or 0) + float(o.get("delivery_cost_usd", 0) or 0)
+        open_rfps += 1
+    for (bid,) in conn.execute(text("SELECT my_bid_usd FROM rfps WHERE status = 'open' AND my_bid_usd IS NOT NULL")):
+        rfp_commit += C.RFP_BOND * float(bid)
+        open_rfps += 1
+
+    # Links and custody
+    link_ok: dict[str, bool] = {}
+    for node, tier in conn.execute(text("""
+            SELECT a.node_id, a.link_tier FROM assembly_telemetry a
+            JOIN (SELECT assembly_id, max(tick) AS mt FROM assembly_telemetry GROUP BY assembly_id) m
+              ON a.assembly_id = m.assembly_id AND a.tick = m.mt""")):
+        if node:
+            link_ok[node] = link_ok.get(node, False) or tier == "high_gain_pass"
+    custody = _inventories(conn)
+    if not custody:
+        notes.append("no inventories snapshot: custody empty (sells blocked)")
+    exports = {k: v for k, v in custody.items() if k[1] in C.EXPORT_COMMODITIES and
+               (k[0] == "earth" or k[0].startswith("earth_"))}
+
+    bands = _bands(pol)
+    rfp_costs = {}
+    for key, inputs_json in conn.execute(text("""
+            SELECT p.option_key, p.inputs_json FROM payback_rows p
+            JOIN (SELECT option_key, max(tick) AS mt FROM payback_rows WHERE lane = 'e_rfp' GROUP BY option_key) m
+              ON p.option_key = m.option_key AND p.tick = m.mt""")):
+        i = _j(inputs_json) or {}
+        if key.startswith("rfp:") and "cost_usd" in i and "p_deliver" in i:
+            val = lambda v: v["value"] if isinstance(v, dict) else v  # noqa: E731
+            rfp_costs[key[4:]] = (float(val(i["cost_usd"])), float(val(i["p_deliver"])))
+
+    ctx = Context(tick=tick, bands=bands, custody=custody, link_ok=link_ok, export_holdings=exports,
+                  export_floors={com: b.floor for (node, com), b in bands.items() if com in C.EXPORT_COMMODITIES},
+                  macro=parse_macro(macro) if macro else {}, rfp_costs=rfp_costs,
+                  vehicle_free=not active_launch)
+    book = Book(liquid_cash=float(tel[1]) if tel else 0.0, debt=float(tel[2]) if tel else 0.0,
+                revenue_assets=revenue_assets, committed_usd=max(0.0, committed),
+                desk_pnl_usd=_desk_pnl(conn, last_prices), open_rfps=open_rfps, rfp_commitments_usd=rfp_commit,
+                exposure=exposure, custody=dict(custody), resting_orders=len(open_orders))
+    cfg = DeskConfig(reserve_floor_usd=float(pol.get("reserve_floor_usd", 600_000)),
+                     tier2_unlocked=pol.get("tier2_unlocked", 0) == 1, killed=pol.get("halt", 0) == 1,
+                     autonomy_level=int(pol.get("autonomy_level", 0)))
+    return DeskInputs(snaps, ctx, book, cfg, open_orders, our_company, pending > 0, match_end_tick, notes)
