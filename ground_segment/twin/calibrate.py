@@ -455,16 +455,21 @@ def rerun_proposals(db_url: str | None = None) -> list[str]:
 
 
 def lock_approved(db_url: str | None = None) -> list[str]:
-    """within_tolerance + an approved approvals row (intent_ref calibration:<CAL-n>) -> 'locked'."""
+    """within_tolerance + an approved approvals row (intent_ref calibration:<CAL-n>) -> 'locked'.
+
+    out_of_tolerance locks too when its row is approved: daemon/approvals.py raises rows only for within_tolerance
+    calibrations and reviewed proposals, so an approved row for an out_of_tolerance one is a human operator override
+    (used live for CAL-1, whose twin was conservative on every safety metric)."""
     locked = []
     with engine_for(db_url).begin() as c:
         rows = c.execute(text(
             "SELECT t.calibration_id, a.approval_id FROM twin_calibrations t JOIN approvals a "
             "ON a.intent_ref = 'calibration:' || t.calibration_id "
-            "WHERE t.verdict = 'within_tolerance' AND a.status = 'approved' ORDER BY t.created_ms")).all()
+            "WHERE t.verdict IN ('within_tolerance', 'out_of_tolerance') AND a.status = 'approved' "
+            "ORDER BY t.created_ms")).all()
         for cid, aid in rows:
             n = c.execute(text("UPDATE twin_calibrations SET verdict = 'locked', approval_id = :a, locked_ms = :ms "
-                               "WHERE calibration_id = :c AND verdict = 'within_tolerance'"),
+                               "WHERE calibration_id = :c AND verdict IN ('within_tolerance', 'out_of_tolerance')"),
                           {"a": aid, "ms": now_ms(), "c": cid}).rowcount
             if n:
                 locked.append(cid)
