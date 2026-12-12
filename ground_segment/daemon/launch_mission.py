@@ -12,7 +12,7 @@ from ground_segment.daemon.workflow import Batch, Block, Checkpoint, ConsumeSign
 MAX_ATTEMPTS = 3
 # Starter lifter (research/13 section 5.4 rows 1-3): buy, then load slightly less than bought.
 STARTER_BUY_T = {"lox": 415.0, "lch4": 91.0, "lh2": 16.0}
-STARTER_LOAD_T = {"lox": 414.1, "lch4": 90.2, "lh2": 15.8}
+STARTER_LOAD_T = {"lox": 414.0, "lch4": 90.2, "lh2": 15.7}   # <= 520.0 t tank capacity (live receipt 9:4489)
 # Used for R4/R5 only while no mid price is known. Conservative on purpose ([CONFIRM] from the catalog/macro).
 FALLBACK_FUEL_USD = 300000.0
 
