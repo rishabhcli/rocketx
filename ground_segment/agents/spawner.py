@@ -24,7 +24,36 @@ from . import cards
 TIER2_PROMPT_ROLES = {"design_bureau_worker": "design_bureau_worker", "deals_pricer.bid": "deals_pricer",
                       "deals_pricer.reply": "deals_pricer", "incident_analyst": "incident_analyst"}
 NARRATOR_DAY_STOP_USD = 300.0  # R9 day total (research/13 §8.1; research/04 §5.2)
-TICKS_PER_SECOND = 1           # 1x sim speed (research/14 §3.0 cadence_ticks note)
+DEFAULT_TICK_MS = 1000         # research/14 §3.0 assumes 1 tick/s; the live server measured 2500 ms
+
+
+class TickClock:
+    """The server's tick period, measured from the ingest cursor the spawner already reads every second.
+
+    The agents process never holds the Space Race token, so it cannot ask the server. research/14 §3.0 turns
+    seconds into ticks (cadence_ticks = strategist_cadence_s x ticks/s); with 2.5 s ticks, 90 ticks would be
+    225 s. The period is rounded to 100 ms so cadence buckets (and their dedupe keys) stay stable.
+    """
+    WINDOW_MS = 300_000
+    MIN_SPAN_MS = 20_000
+
+    def __init__(self) -> None:
+        self._samples: list[tuple[int, int]] = []
+
+    def observe(self, at_ms: int, tick: int) -> None:
+        self._samples.append((at_ms, tick))
+        self._samples = [s for s in self._samples if s[0] >= at_ms - self.WINDOW_MS]
+
+    def tick_ms(self) -> int:
+        if len(self._samples) < 2:
+            return DEFAULT_TICK_MS
+        (m0, t0), (m1, t1) = self._samples[0], self._samples[-1]
+        if m1 - m0 < self.MIN_SPAN_MS or t1 <= t0:
+            return DEFAULT_TICK_MS
+        return max(100, int(round((m1 - m0) / (t1 - t0) / 100.0)) * 100)
+
+    def ticks_for_seconds(self, seconds: float) -> int:
+        return max(1, int(round(seconds * 1000.0 / self.tick_ms())))
 
 INSERT_TASK = text("""
 INSERT INTO agent_tasks (task_id, role, mode, kind, priority, dedupe_key, parent_task_id, mission_id, brief_json,
@@ -64,6 +93,7 @@ def day_spend_usd(conn: Connection, at_ms: int) -> float:
 class Spawner:
     def __init__(self) -> None:
         self._warned: set[str] = set()  # log a missing prompt once per card, not every second
+        self.clock = TickClock()
 
     def request(self, conn: Connection, prompt_id: str, dedupe_key: str, inputs: dict,
                 priority: int | None = None, deadline_tick: int | None = None, *, tick: int,
@@ -143,6 +173,7 @@ class Spawner:
         if cur is None:
             return []
         epoch, tick = cur
+        self.clock.observe(t_ms, tick)
         spawned: list[str] = []
         for rule in (self._strategist_rules, self._engineer_rules, self._reviewer_rules, self._narrator_rule):
             for prompt_id, key, inputs, priority in rule(conn, epoch, tick, t_ms):
@@ -152,7 +183,7 @@ class Spawner:
         return spawned
 
     def _strategist_rules(self, conn, epoch, tick, t_ms):
-        cadence_ticks = max(1, int(db.policy_param(conn, "strategist_cadence_s") or 90) * TICKS_PER_SECOND)
+        cadence_ticks = self.clock.ticks_for_seconds(float(db.policy_param(conn, "strategist_cadence_s") or 90))
         yield ("strategist.directive", f"strat:t{tick // cadence_ticks}",
                {"trigger": "cadence", "task": f"Set the company directive for tick {tick}."}, 2)
         last = conn.execute(text("SELECT tick, cash_usd, home_clearance FROM telemetry "
@@ -256,4 +287,6 @@ class Spawner:
             return
         if day_spend_usd(conn, t_ms) >= NARRATOR_DAY_STOP_USD:
             return
-        yield ("narrator", f"nar:{tick // 60}", {"trigger": "cadence", "task": "Write the caption."}, 3)
+        # "every 60 s while enabled" (research/14 §3.0): 60 s of ticks at the measured rate
+        yield ("narrator", f"nar:{tick // self.clock.ticks_for_seconds(60)}",
+               {"trigger": "cadence", "task": "Write the caption."}, 3)

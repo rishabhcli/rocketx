@@ -180,3 +180,34 @@ def test_rules_wait_for_the_stream(tmp_path):
         release_prompt(c, "strategist.directive")
         Spawner().run_rules(c, at_ms=T0_MS)  # no stream_cursor row yet
         assert tasks(c) == []
+
+
+def test_tick_clock_measures_the_server_rate():
+    from ground_segment.agents.spawner import TickClock
+    clk = TickClock()
+    clk.observe(T0_MS, 100)
+    assert clk.tick_ms() == 1000  # research/14's 1 tick/s until 20 s of samples exist
+    clk.observe(T0_MS + 10_000, 104)
+    assert clk.tick_ms() == 1000
+    clk.observe(T0_MS + 25_100, 110)  # 10 ticks in 25.1 s: 2510 ms, rounded to 2500
+    assert clk.tick_ms() == 2500
+    assert clk.ticks_for_seconds(90) == 36 and clk.ticks_for_seconds(60) == 24
+    clk.observe(T0_MS + 200_000, 180)
+    clk.observe(T0_MS + 400_000, 260)  # the window keeps the last 300 s: 80 ticks in 200 s
+    assert clk.tick_ms() == 2500
+
+
+def test_cadence_keys_follow_the_measured_tick_rate(tmp_path):
+    eng = make_engine(tmp_path)
+    sp = Spawner()
+    with eng.begin() as c:
+        release_prompt(c, "strategist.directive")
+        release_prompt(c, "narrator")
+        set_tick(c, 100)
+        sp.run_rules(c, at_ms=T0_MS)
+        set_tick(c, 110)
+        sp.run_rules(c, at_ms=T0_MS + 25_000)
+        keys = set(_keys(c))
+    # first pass at the 1 tick/s default: strat:t1 (100 // 90), nar:1 (100 // 60);
+    # once 2.5 s ticks are measured: strat:t3 (110 // 36), nar:4 (110 // 24)
+    assert {"strat:t1", "nar:1", "strat:t3", "nar:4"} <= keys
