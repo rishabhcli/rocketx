@@ -143,5 +143,5 @@ if __name__ == "__main__":
         for msg in result["errors"]:
             print("VM LINT ERROR:", msg)
         sys.exit(1)
-    print(f"OK: {p} passes Space Race Python-subset VM checks "
+    print(f"OK: {p.as_posix()} passes Space Race Python-subset VM checks "
           f"(ops estimate {result['ops_estimate']} <= {result['ops_limit']}, {result['bytes']} B)")
