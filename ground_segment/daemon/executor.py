@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
@@ -45,6 +46,13 @@ def mission_world(conn: Connection, base: dict, mission: dict, params: dict, pro
     sites = [p for p in programs if p["mode"] == "site"]
     w["flight_program_ok"] = any(p["status"] in ("released", "qualifying") for p in flights)
     w["site_program_ok"] = any(p["status"] in ("released", "qualifying") for p in sites)
+    # Kit defaults for a mission whose directive had no kit fields: the site program's envelope names the kit
+    # blueprint, and research/13 §7.2 names the label "<Company>-Compute-01" (as admin mission start does).
+    kit_bps = [p["envelope"].get("blueprint_id") for p in sorted(sites, key=lambda p: p["status"] != "released")
+               if p["status"] in ("released", "qualifying") and p["envelope"].get("blueprint_id")]
+    w["kit_blueprint_default"] = kit_bps[0] if kit_bps else None
+    company = os.environ.get("COMPANY_NAME") or ""
+    w["kit_label_default"] = f"{company}-Compute-01" if company else None
     unreleased = []
     if not any(p["status"] == "released" for p in flights):
         unreleased.append("flight")

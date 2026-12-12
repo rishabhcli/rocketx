@@ -7,7 +7,7 @@
 # Keys: telem/actuator names from portal "Flight VM" §3. Units [CONFIRM]: battery_pct and health are
 # fractions 0..1 and collision_risk_pct is percent, as the portal template compares them (0.25, 0.92, 1.2).
 # [CONFIRM] mem persists by in-place mutation between ticks (portal gives only the 16,384 B limit).
-# [CONFIRM] the VM accepts a top-level dict constant (grammar list is silent; flight_sw/ascent_param.py relies on it).
+# Confirmed live 2026-12-12: the VM accepts a top-level dict constant (ascent-v2's PARAMS compiled and flew, SR-2..SR-5).
 
 # SITE_PARAMS: the only block an engineer.site patch may change (research/05 §9, research/14 §3.4 bounds).
 SITE_PARAMS = {

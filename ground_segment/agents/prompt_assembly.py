@@ -51,8 +51,10 @@ SPECS: dict[str, Spec] = {
     "engineer.calibration": Spec("v1", "### 3.5 `engineer.calibration` v1", "CalibrationDiagnosis", (
         "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:calibration_tolerances", "refs:calibration_constants",
         "FINISHING")),
-    "reviewer": Spec("v1", "### 3.6 `reviewer` v1", "Review", (
-        "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:flight_params", "refs:gate_thresholds",
+    # v2 (2026-12-12): live QP-2 was rejected because no site twin exists; site_review says the autonomy stands are
+    # the gate for a site program (research/13 §7.1) and the router no longer needs a reproduction for one.
+    "reviewer": Spec("v2", "### 3.6 `reviewer` v1", "Review", (
+        "CARD", "CONSTITUTION", "OUTPUT_RULES", "refs:flight_params", "refs:gate_thresholds", "refs:site_review",
         "refs:calibration_tolerances", "refs:calibration_constants", "refs:policy_bounds", "refs:directive_review",
         "FINISHING", "COMMUNICATING")),
     # v2 (2026-12-12): live Haiku captions ran to three sentences; the format block restates the router's limit.

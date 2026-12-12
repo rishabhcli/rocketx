@@ -103,7 +103,7 @@ def test_chain_a_one_approved_and_one_rejected_patch(tmp_path):
     with eng.begin() as c:
         rel.sync_from_repo(c, company="Apoapsis Inc.")
         rel.activate(c, "engineer.flight", "v1")
-        rel.activate(c, "reviewer", "v1")
+        rel.activate(c, "reviewer", "v2")
         c.execute(text("""INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json,
                           patch_ref, status, created_ms) VALUES (:h, 'flight', 'ascent', 'ascent v1', :s, :p, :e,
                           'human:1', 'released', 1)"""),

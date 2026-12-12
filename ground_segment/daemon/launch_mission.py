@@ -65,6 +65,16 @@ def advance(mission: dict, params: dict, world: dict, batches: dict, signals: li
             return steps + _hold({"allowed": False, "rule_id": "guard:vehicle",
                                   "detail": {"reason": "another non-terminal launch_mission uses this vehicle"}},
                                  f"mission:{mid}", params)
+        if has_kit and not params.get("kit_built"):
+            bp = params.get("kit_blueprint_id") or world.get("kit_blueprint_default")
+            label = params.get("kit_label") or world.get("kit_label_default")
+            if not bp or not label:
+                return steps + _hold({"allowed": False, "rule_id": "guard:kit",
+                                      "detail": {"reason": "no kit blueprint or label (directive, site envelope, "
+                                                           "COMPANY_NAME)"}}, f"mission:{mid}", params)
+            if (bp, label) != (params.get("kit_blueprint_id"), params.get("kit_label")):
+                steps.append(Note({"kit_blueprint_id": bp, "kit_label": label}))
+                params = {**params, "kit_blueprint_id": bp, "kit_label": label}
         actions = []
         if not world.get("vehicle_assembly_id"):
             if not params.get("vehicle_blueprint_id"):

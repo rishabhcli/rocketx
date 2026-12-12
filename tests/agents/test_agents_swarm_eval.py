@@ -185,7 +185,7 @@ def _c7_world(eng):
     api.register_spaceport(PORT, lat_deg=28.5, elevation_m=0.0, min_azimuth_deg=35.0, max_azimuth_deg=120.0)
     with eng.begin() as c:
         rel.sync_from_repo(c, company="Apoapsis Inc.")
-        rel.activate(c, "reviewer", "v1")
+        rel.activate(c, "reviewer", "v2")
         c.execute(text("""INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json,
                           patch_ref, status, created_ms) VALUES (:h, 'flight', 'ascent', 'ascent v1', :s, :p, :e,
                           'human:1', 'released', 1)"""),
@@ -283,7 +283,7 @@ def test_synthetic_f1_builds_the_task_digest_and_request_offline(tmp_path):
 def test_live_is_refused_without_the_key(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     eng = make_engine(tmp_path)
-    code = se.main(["--card", "reviewer", "--version", "v1", "--fixtures", "canary", "--live",
+    code = se.main(["--card", "reviewer", "--version", "v2", "--fixtures", "canary", "--live",
                     "--db-url", str(eng.url), "--out", str(tmp_path / "r.jsonl")])
     assert code == 2 and "refused" in capsys.readouterr().err
     assert not (tmp_path / "r.jsonl").exists()

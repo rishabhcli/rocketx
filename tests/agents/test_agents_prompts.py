@@ -114,9 +114,9 @@ def _rows(eng):
 def test_release_inserts_inactive_with_company_and_sha(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        inserted, _ = rel.release(c, "reviewer", "v1", company="Apoapsis Inc.")
-        again, _ = rel.release(c, "reviewer", "v1", company="Apoapsis Inc.")
-    row = _rows(eng)[("reviewer", "v1")]
+        inserted, _ = rel.release(c, "reviewer", "v2", company="Apoapsis Inc.")
+        again, _ = rel.release(c, "reviewer", "v2", company="Apoapsis Inc.")
+    row = _rows(eng)[("reviewer", "v2")]
     assert inserted and not again
     assert row.active == 0 and row.model == "claude-fable-5-2" and row.effort == "medium"
     assert "Apoapsis Inc." in row.system_text and "<COMPANY>" not in row.system_text
@@ -127,9 +127,9 @@ def test_release_inserts_inactive_with_company_and_sha(tmp_path):
 def test_release_refuses_a_changed_text_under_the_same_version(tmp_path):
     eng = make_engine(tmp_path)
     with eng.begin() as c:
-        rel.release(c, "reviewer", "v1", company="A")
+        rel.release(c, "reviewer", "v2", company="A")
         with pytest.raises(rel.ReleaseError):
-            rel.release(c, "reviewer", "v1", company="B")
+            rel.release(c, "reviewer", "v2", company="B")
 
 
 def test_release_needs_a_company_and_the_matching_version(tmp_path, monkeypatch):
@@ -137,7 +137,7 @@ def test_release_needs_a_company_and_the_matching_version(tmp_path, monkeypatch)
     monkeypatch.delenv("COMPANY_NAME", raising=False)
     with eng.begin() as c:
         with pytest.raises(rel.ReleaseError):
-            rel.release(c, "reviewer", "v1", company=None)
+            rel.release(c, "reviewer", "v2", company=None)
         with pytest.raises(rel.ReleaseError):
             rel.release(c, "reviewer", "v9", company="A")
 
@@ -147,17 +147,17 @@ def test_activate_leaves_exactly_one_active_version(tmp_path):
     src = tmp_path / "prompts"
     shutil.copytree(pa.PROMPTS_DIR, src)
     with eng.begin() as c:
-        rel.release(c, "reviewer", "v1", company="A", prompts_dir=src)
-        md = (src / "reviewer.md").read_text().replace("version: v1", "version: v2").replace("usual failure", "common failure")
+        rel.release(c, "reviewer", "v2", company="A", prompts_dir=src)
+        md = (src / "reviewer.md").read_text().replace("version: v2", "version: v3").replace("usual failure", "common failure")
         (src / "reviewer.md").write_text(md)
-        inserted, diff = rel.release(c, "reviewer", "v2", company="A", prompts_dir=src)
+        inserted, diff = rel.release(c, "reviewer", "v3", company="A", prompts_dir=src)
         assert inserted and "-" in diff and "common failure" in diff
-        rel.activate(c, "reviewer", "v1")
         rel.activate(c, "reviewer", "v2")
+        rel.activate(c, "reviewer", "v3")
         with pytest.raises(rel.ReleaseError):
             rel.activate(c, "reviewer", "v9")
     rows = _rows(eng)
-    assert (rows[("reviewer", "v1")].active, rows[("reviewer", "v2")].active) == (0, 1)
+    assert (rows[("reviewer", "v2")].active, rows[("reviewer", "v3")].active) == (0, 1)
 
 
 def test_sync_from_repo_then_activate_pinned(tmp_path):

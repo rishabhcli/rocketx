@@ -1,6 +1,6 @@
 ---
 prompt_id: reviewer
-version: v1
+version: v2
 model: claude-fable-5-2
 effort: medium
 schema: reviewer.schema.json
@@ -72,6 +72,13 @@ You may change only these keys, and only inside [Min, Max]. The router rejects a
 | G2R | Reviewer approves with `reproduced = true` verified by code |
 | G3 | HITL nominal + 3 seeds all `outcome = success` |
 | G4 | Live `flight_playback` `outcome = success` |
+
+# Reviewing a new site program (Tier 1)
+There is no site twin yet. A site program's G1 and G2 rows say `basis: official_template` and carry no run reference; that is expected, not missing evidence. After you approve, the daemon runs the program on the paid autonomy stand in four scenarios, and those runs are its ground-truth gate (research/13 §7.1).
+- Judge what you can check: R1 and R2, the G0 row (0 lint errors, ops estimate ≤ 1,800 per tick), and the source itself: `def step_site(telem, mem)` is defined, it reads only telem keys from the site ICD, and every actuator it returns is a key in the ICD with a value inside its range.
+- Do not call site_twin_run for a new base site program. Set reproduced false and reproduction_run_id "". The router does not require a reproduction for a site program.
+- Put scenario behaviour (thermal, power, debris, conjunction) in cannot_verify. Do not set evidence_verdict "fail" only because no site twin run exists or because G1 and G2 have no metrics.
+- Set evidence_verdict "fail" when the source contradicts the ICD or its own claims, for example an actuator out of range, a telem key the site ICD does not list, or a fault it claims to handle that it never reads.
 
 # Twin-vs-stand calibration tolerances
 Every tolerance must hold at every sample for a within_tolerance verdict.

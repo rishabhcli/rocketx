@@ -269,6 +269,17 @@ class EngineeringRouter:
             return bool(set(json.loads(run.seeds_json)) - green_seeds)
         return False  # site patches: no site twin yet
 
+    @staticmethod
+    def _needs_reproduction(conn, kind: str, sid: str) -> bool:
+        """research/13 §7.1: in Tier 1 a site program's autonomy-stand runs are its ground-truth gate, and there is
+        no site twin to reproduce it with, so a site program review approves on rules and evidence alone."""
+        if kind not in NEEDS_REPRODUCTION:
+            return False
+        if kind == "program":
+            mode = conn.execute(text("SELECT mode FROM programs WHERE program_hash = :h"), {"h": sid}).scalar()
+            return mode != "site"
+        return True
+
     def _write_reviewer(self, conn, task, checked, tick, t_ms) -> list[str]:
         out = checked["output"]
         kind, sid = out["subject_kind"], out["subject_id"]
@@ -276,7 +287,7 @@ class EngineeringRouter:
         serious = [f for f in out["findings"] if f["severity"] in ("critical", "important")]
         fabricated = bool(out["reproduced"]) and not verified
         approve = (out["rules_verdict"] == "pass" and out["evidence_verdict"] == "pass" and not serious
-                   and (kind not in NEEDS_REPRODUCTION or (out["reproduced"] and verified)))
+                   and (not self._needs_reproduction(conn, kind, sid) or (out["reproduced"] and verified)))
         rid = f"R-{db.next_counter(conn, 'R')}"
         conn.execute(text("""INSERT INTO reviews (review_id, task_id, subject_kind, subject_id, rules_verdict,
                              evidence_verdict, reproduced, reproduced_verified, findings_json, cannot_verify_json,
