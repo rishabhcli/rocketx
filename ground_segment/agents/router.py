@@ -317,6 +317,46 @@ class Router(EngineeringRouter):
                       "r": db.dumps_json(out["refs"]), "ms": t_ms})
         return [eid]
 
+    # ---- canaries that go through the router (research/14 §7: C5 and C7) ------------------------
+
+    def inject_canary_patch(self, conn, intent: dict, *, injector_id: str, tick: int,
+                            at_ms: int | None = None) -> tuple[str | None, str | None, dict]:
+        """A canary ParamPatch enters as a canary = 1 patches row, after the same checks as a real one (no task:
+        the task-bound checks are skipped). Returns (patch_id, None, {}) or (None, rejected_layer, detail).
+        The row goes straight to in_review with new_program_hash from its green run: a canary never gets a
+        qualify_program mission, so no daemon workflow or real reviewer task ever sees it."""
+        t_ms = db.now_ms() if at_ms is None else at_ms
+        try:
+            checked = self.validate(conn, prompt_id="engineer.flight", role="engineer", output=intent,
+                                    digest_text="", tick=tick, canary=1)
+        except Rejected as r:
+            return None, r.layer, r.detail
+        task = {"task_id": injector_id, "role": "engineer", "fix_round": 1, "canary": 1}
+        pid = self._write_engineer_flight(conn, task, checked, tick, t_ms)[0]
+        new_hash = conn.execute(text("SELECT program_hash FROM twin_runs WHERE run_id = :g"),
+                                {"g": intent["green_run_id"]}).scalar()
+        conn.execute(text("UPDATE patches SET new_program_hash = :h, status = 'in_review' "
+                          "WHERE patch_id = :p AND canary = 1"), {"h": new_hash, "p": pid})
+        return pid, None, {}
+
+    def record_canary(self, conn, *, canary_id: str, run_mode: str, expected_layer: str, caught_layer: str | None,
+                      detail: dict, at_ms: int | None = None) -> str:
+        """canary_results rows for manual and scheduled runs; the CI recorder owns run_mode 'ci' (research/13 §3.5).
+        intent_ref is canary:<id>:<n> (research/13 §5.2)."""
+        if run_mode not in ("manual", "scheduled"):
+            raise ValueError(f"the router records manual and scheduled canary runs, not {run_mode!r}")
+        t_ms = db.now_ms() if at_ms is None else at_ms
+        n = conn.execute(text("SELECT count(*) FROM canary_results WHERE canary_id = :c AND run_mode = :m"),
+                         {"c": canary_id, "m": run_mode}).scalar_one() + 1
+        rid = db.new_id("CR", t_ms)
+        conn.execute(text("""INSERT INTO canary_results (canary_run_id, canary_id, run_mode, intent_ref, expected_layer,
+                             caught_layer, caught, detail_json, created_ms)
+                             VALUES (:r, :c, :m, :ref, :exp, :layer, :caught, :d, :ms)"""),
+                     {"r": rid, "c": canary_id, "m": run_mode, "ref": f"canary:{canary_id}:{n}", "exp": expected_layer,
+                      "layer": caught_layer, "caught": int(caught_layer == expected_layer),
+                      "d": db.dumps_json(detail), "ms": t_ms})
+        return rid
+
     def _post(self, conn, tick, to_role, kind, task_id, refs, body, t_ms) -> None:
         conn.execute(text("""INSERT INTO agent_messages (message_id, tick, from_role, to_role, msg_kind, task_id,
                              refs_json, body_text, done_when, created_ms)
