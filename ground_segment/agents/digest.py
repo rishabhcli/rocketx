@@ -2,7 +2,7 @@
 
 Sections are compact, keep ids on every line, and render citable evidence as refs
 (metric:<key>, mission:<id>, lesson:<id>, flight:<id>) so the router's ref check can find them.
-Built so far: strategist.directive with D-S1..D-S7 and D-S9..D-S11 plus D-L1 (D-S8 waits for the world
+Built so far: strategist.directive with D-S1..D-S7 and D-S9..D-S12 plus D-L1 (D-S8 waits for the world
 cache's macro snapshots) and
 the narrator's D-N1..D-N4. Other cards render their spawner inputs until their blueprints land.
 """
@@ -123,12 +123,44 @@ def _strategist(conn: Connection, tick: int, epoch: int, at_ms: int, inputs: dic
     out += [f"{r.experiment_id} {r.verdict or 'open'} delta {_num(r.delta_usd)} ({r.action_ref}): {r.hypothesis}"
             for r in conn.execute(text("""SELECT experiment_id, hypothesis, action_ref, delta_usd, verdict
                                           FROM nev_experiments ORDER BY start_tick DESC LIMIT 6"""))] or ["none"]
+    out += _graded_forecasts(conn)
     out += _lessons(conn, "strategist", at_ms)
     last = conn.execute(text("SELECT directive_id, clamp_notes_json FROM directives WHERE canary = 0 "
                              "ORDER BY tick DESC LIMIT 1")).first()
     if last is not None:
         out.append("## last directive clamps")
         out.append(f"{last.directive_id} {last.clamp_notes_json}")
+    return out
+
+
+def _graded_forecasts(conn: Connection, k: int = 8) -> list[str]:
+    """D-S12: the Strategist's own directive forecasts as the grader scored them, newest first.
+
+    Prediction ids (PR-n) are display refs and never enter agent input (research/13 §1), so each
+    line names the directive instead.
+    """
+    out = ["## your graded forecasts (D-S12)"]
+    counts = {r.status: (int(r.n), r.next_due) for r in conn.execute(text(
+        """SELECT status, count(*) AS n, min(due_tick) AS next_due FROM predictions
+           WHERE kind = 'directive_forecast' GROUP BY status"""))}
+    if not counts:
+        return out + ["none"]
+    hit, miss, void = (counts.get(s, (0, None))[0] for s in ("hit", "miss", "void"))
+    n_open, next_due = counts.get("open", (0, None))
+    graded = hit + miss
+    rate = f"hit rate {round(100 * hit / graded)}%" if graded else "no hit rate yet"
+    summary = f"graded {graded}: {hit} hit, {miss} miss ({rate}, target about 80%); {void} void; {n_open} open"
+    out.append(summary + (f", next due tick {next_due}" if n_open and next_due is not None else ""))
+    for r in conn.execute(text(
+            """SELECT subject_ref, metric, lo_value, hi_value, observed_value, observed_tick, status
+               FROM predictions WHERE kind = 'directive_forecast' AND status IN ('hit', 'miss')
+               ORDER BY graded_tick DESC, made_tick DESC LIMIT :k"""), {"k": k}):
+        line = (f"{str(r.subject_ref).removeprefix('directive:')} {r.metric} band [{_num(r.lo_value)}, "
+                f"{_num(r.hi_value)}] observed {_num(r.observed_value)} at tick {_num(r.observed_tick)}: {r.status}")
+        if r.status == "miss" and r.observed_value is not None:
+            obs, lo, hi = float(r.observed_value), float(r.lo_value), float(r.hi_value)
+            line += f", below lo by {_num(lo - obs)}" if obs < lo else f", above hi by {_num(obs - hi)}"
+        out.append(line)
     return out
 
 
