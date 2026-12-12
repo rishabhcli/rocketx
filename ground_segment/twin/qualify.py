@@ -1,8 +1,14 @@
 """Qualification pipeline entry for hand-written programs (research/10 §3 item 7; research/13 §7.1).
 
     python -m ground_segment.twin.qualify submit --mode flight --phase ascent --name ascent-v1 \
-        --source flight_sw/ascent_param.py \
-        --envelope '{"destination_node":"leo_return","payload_mass_t_max":13.5,"spaceport_id":"<home>","launch_azimuth_deg":45,"blueprint_id":"bp_starter_lifter_mk1"}'
+        --source flight_sw/ascent_param.py --envelope "$(cat flight_sw/ascent_param.envelope.json)"
+        [--wind-shear <live wind_shear_ms>]
+
+    flight_sw/ascent_param.envelope.json (the first flight, agreed 2026-12-12):
+        {"destination_node": "sso_polar", "payload_mass_t_max": 10.1, "spaceport_id": "earth_esrange",
+         "launch_azimuth_deg": -15.0, "blueprint_id": "bp_starter_lifter_mk1"}
+    blueprint_id is the launch VEHICLE's blueprint (the daemon matches it to vehicle_blueprint_id), not the kit's.
+    DB_URL picks the database: S1 runs it against the DB the live daemon reads.
 
 Inserts a `programs` row (status 'draft', patch_ref 'human:<n>', parent_hash NULL) and runs G0 -> G1 -> G2 at
 once, writing one `qual_results` row per gate. Never calls the paid stand: the daemon does G3 inside qualify_program.
