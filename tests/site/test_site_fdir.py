@@ -91,8 +91,8 @@ def test_g0_site_mode_passes():
 
 def test_submit_command_left_in_header():
     head = src()[:1500]
-    assert "python -m ground_segment.twin.qualify submit --mode site --name site-fdir-v1 " \
-           "--source flight_sw/site_fdir.py --envelope '<kit blueprint and node>'" in head
+    assert "python -m ground_segment.twin.qualify submit --mode site --phase site --name site-fdir-v3 " \
+           "--source flight_sw/site_fdir.py --envelope \"$(cat flight_sw/site_fdir.envelope.json)\"" in head
 
 
 # ---- SITE_PARAMS -------------------------------------------------------------------------------------------

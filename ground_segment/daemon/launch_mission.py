@@ -12,7 +12,7 @@ from ground_segment.daemon.workflow import Batch, Block, Checkpoint, ConsumeSign
 MAX_ATTEMPTS = 3
 # Starter lifter (research/13 section 5.4 rows 1-3): buy, then load slightly less than bought.
 STARTER_BUY_T = {"lox": 415.0, "lch4": 91.0, "lh2": 16.0}
-STARTER_LOAD_T = {"lox": 414.1, "lch4": 90.2, "lh2": 15.8}
+STARTER_LOAD_T = {"lox": 414.0, "lch4": 90.1, "lh2": 15.8}   # 519.9 t: the live tanks hold 520.0 t (520.1 was rejected)
 # Used for R4/R5 only while no mid price is known. Conservative on purpose ([CONFIRM] from the catalog/macro).
 FALLBACK_FUEL_USD = 300000.0
 
@@ -99,7 +99,9 @@ def advance(mission: dict, params: dict, world: dict, batches: dict, signals: li
         attempt = int(params.get("fuel_attempt") or 1)
         buys = dict(params.get("fuel_buy_t") or STARTER_BUY_T)
         if attempt > 1:
-            buys = {c: t for c, t in buys.items() if c in (params.get("fuel_missing") or buys)}
+            missing = params.get("fuel_missing")
+            if isinstance(missing, list):          # [] = every purchase settled: load only
+                buys = {c: t for c, t in buys.items() if c in missing}
         load = params.get("fuel_load_t") or STARTER_LOAD_T
         actions = [{"kind": "spot_trade", "node_id": "earth", "commodity": c, "delta_tonnes": float(t)}
                    for c, t in buys.items()]
@@ -144,6 +146,6 @@ def _batch_step(mid, step, actions, cost, committed, cap, world, params, batches
         note = {f"{step}_attempt": attempt + 1, "last_error": f"{key} {status}"}
         if step == "fuel" and status == "partial":
             missing = [a["subject_id"] for a in b["actions"] if a["kind"] == "spot_trade" and a["receipt_ok"] == 0]
-            note["fuel_missing"] = missing or None     # None -> buy everything again
+            note["fuel_missing"] = missing     # [] means retry loading only, purchases already settled
         return [Note(note)]
     return []        # pending / blocked / sent / queued / deduplicated / unconfirmed: wait for evidence
