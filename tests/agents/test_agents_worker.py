@@ -149,3 +149,42 @@ def test_run_loop_spawns_and_finishes_a_strategist_task(tmp_path):
 def _done(eng):
     with eng.connect() as c:
         return c.execute(text("SELECT count(*) FROM agent_tasks WHERE status = 'done'")).scalar() == 1
+
+
+def test_strategist_digest_trend_programs_payback_and_swarm(tmp_path):
+    eng = setup(tmp_path)
+    with eng.begin() as c:
+        for i, t in enumerate(range(212, 813, 50)):  # 13 samples -> 12 kept
+            c.execute(text("INSERT INTO nev_samples (tick, nev_usd, cash_usd, debt_usd, lane_breakdown_json) "
+                           "VALUES (:t, :n, 1000000, 0, '{}')"), {"t": t, "n": 7_000_000 + 1000 * i})
+        c.execute(text("UPDATE telemetry SET orbital_compute_revenue_usd = 168000 WHERE tick = 812"))
+        add_telemetry(c, 782)
+        c.execute(text("UPDATE telemetry SET orbital_compute_revenue_usd = 0 WHERE tick = 782"))
+        c.execute(text("""INSERT INTO payback_rows (row_id, tick, lane, option_key, capex_usd, revenue_per_tick_usd,
+                          payback_ticks, inputs_json) VALUES
+                          ('p1', 800, 'b_compute', 'second_pad_dish_n2', 900000, 1700, 520, '{}'),
+                          ('p2', 800, 'b_compute', 'cluster_leo_duty0.43', 1200000, 5600, 212, '{}'),
+                          ('p3', 800, 'c_energy', 'power_leo', 1500000, 0, NULL, '{}'),
+                          ('p0', 700, 'b_compute', 'stale_row', 1, 1, 1, '{}')"""))
+        c.execute(text("""INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json,
+                          status, created_ms) VALUES
+                          ('sha256:aa', 'flight', 'ascent', 'base', 's', '{}', '{"destination_node":"leo_return"}', 'released', 3),
+                          ('sha256:bb', 'flight', 'ascent', 'p9', 's', '{}', '{}', 'qualifying', 2),
+                          ('sha256:cc', 'flight', 'ascent', 'draft', 's', '{}', '{}', 'draft', 1),
+                          ('sha256:dd', 'site', 'site', 'fdir', 's', '{}', '{}', 'released', 4)"""))
+        c.execute(text("""INSERT INTO approvals (approval_id, rule_id, intent_ref, summary, requested_tick, deadline_tick,
+                          status) VALUES ('A-1', 'R3', 'calibration:CAL-1', 'Lock CAL-1', 800, 920, 'pending')"""))
+        c.execute(text("""INSERT INTO policy_blocks (block_id, tick, rule_id, intent_kind, intent_ref, detail_json,
+                          created_ms) VALUES ('PB-1', 790, 'R4', 'batch', 'm:x', '{}', 1)"""))
+        Spawner().request(c, "strategist.directive", "strat:t9", {"task": "Go."}, tick=812)
+        txt = digest.build(c, tasks(c)[0], tick=812, epoch=1, at_ms=T0_MS)
+    assert txt.count("metric:nev@") == 12 and "metric:nev_usd 7012000" in txt
+    assert "metric:compute_revenue_per_tick_usd 5600" in txt
+    i1, i2, i3 = (txt.index(k) for k in ("metric:payback:cluster_leo_duty0.43", "metric:payback:second_pad_dish_n2",
+                                         "metric:payback:power_leo"))
+    assert i1 < i2 < i3 and "stale_row" not in txt
+    assert "sha256:aa released" in txt and "sha256:bb qualifying" in txt
+    assert "sha256:cc" not in txt and "sha256:dd" not in txt
+    assert "A-1 R3 Lock CAL-1 deadline 920" in txt and "R4 1" in txt
+    for section in ("(D-S1)", "(D-S4)", "(D-S5)", "(D-S7)", "(D-S9a)", "(D-S9b)", "(D-S10)", "(D-S11)"):
+        assert section in txt
