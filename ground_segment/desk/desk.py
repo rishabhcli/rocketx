@@ -131,6 +131,9 @@ def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
             if queued + len(cancels) >= min(cfg.max_actions_per_tick, executor.MAX_ACTIONS_PER_BATCH):
                 res.blocked.append((item, f"desk action budget {cfg.max_actions_per_tick}/tick"))
                 continue
+            if queued + (1 if cancels else 0) >= cfg.max_batches_per_tick:
+                res.blocked.append((item, f"desk batch budget {cfg.max_batches_per_tick}/tick (shared rate limit)"))
+                continue
             action = {"kind": item.kind, **item.params}
             if item.kind == "post_market_order":
                 if ctx.endgame and action["side"] == "buy":
