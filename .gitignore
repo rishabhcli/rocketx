@@ -1,0 +1,13 @@
+.env
+data/
+simulator-specs/
+spacerace-docs/
+.mcp.json
+*.db
+*.db-wal
+*.db-shm
+.venv/
+wheels/
+__pycache__/
+.pytest_cache/
+*.pyc

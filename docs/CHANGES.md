@@ -1,0 +1,27 @@
+# Contract changes
+
+One line per change. Format: `date time · who · change · contract home`.
+
+## Phase 0a bootstrap (2026-12-12, S1)
+
+- 10:30 huddle items (research/10 top table), recorded as agreed in the plan; confirm or strike at the huddle:
+  - `qualify submit`, `program:<hash>` subjects, `'program'` in `reviews.subject_kind`, spawn rule `rv:program:<hash>:1` · research/13 §7.1 · in schema
+  - Twin library `ground_segment/twin/api.py` imported in-process; `twin_runs`, `predictions` and their counters insert-only from any process · research/13 §3.5, §10.1
+  - `DURABLE_WORKFLOW_MODE` + `DURABLE_GATEWAY_MODE`; workflows are reducers · research/13 §6 · in .env.example and config.py
+  - `requirements.txt` and `wheels/` in the repo root · research/13 §12 · done
+  - Admin CLI by 11:45; R3 deadline 120 ticks, calibration locks 900 · research/13 §8.1
+  - `DISPATCH_ENABLED` (default 0) · research/13 §2 · in .env.example and config.py
+  - PLANNED guard: program released **or qualifying** · research/13 §7.2
+  - Supervisor serves 8080 and mounts S4's router · research/13 §11 · Phase 0b stub done
+  - `fencing_token` on `batches` and `stand_runs`; `lease` on `/status` · research/13 §3.4.3, §11 · in schema
+  - Prompt sync after every deploy · research/14 §10
+  - `predictions`, `go_polls`, `chaos_drills`, `cache_miss_reason`, `forecast_json`, counters `PR`/`GP`/`KD`, `r6_caution_go = 0` · research/13 §3.4.3, §3.4.4, §8.1 · in schema and seed
+  - The grader runs inside the `twin` loop; `admin mission drop-kit` · research/10 §4, §2.1
+  - Site program before the site twin exists: G1/G2 rows with `basis: official_template` · research/10 §4
+- Bootstrap amendments a–e (research/10 §0 item 3) were already present in research/13 §3.4; no edits needed.
+- `COMPANY_NAME` added to the daemon allowlist, following research/13 §2 (the research/10 §0 brief omitted it; research/13 wins).
+- Planning docs live at `research/` (as research/10 §0 now says); the market plan is `research/market-plan.md`.
+- Offline simulator specs go in `./simulator-specs/` (gitignored), per research/10 §0.
+- `requirements.txt` pins are what PyPI resolved on 2026-12-12; no Friday wheel pins were in the repo. Replace if the vendor folder differs.
+- tests/test_bootstrap.py passes on SQLite and on local Postgres 16 (Homebrew). `docker build --platform linux/amd64` image boots all six children with /healthz ok.
+- `schema.sql` regenerated from this repo's research/13; table SQL and policy seed are identical to the earlier copy (only comments changed).

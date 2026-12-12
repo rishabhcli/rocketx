@@ -1,0 +1,48 @@
+# Trading desk: how it fits the Space Race environment
+
+Spec: `research/market-plan.md`. Review: `research/09`. This file lists what the v2 pass changed after checking the desk against `resources/` (portal archive, API reference) and `research/` (contracts 13, prompts 14, swarm 12, Called Shots 15, economics 02). 
+
+## What changed and why
+
+| Gap in v1 | Source | v2 behaviour |
+| --- | --- | --- |
+| `order_fill` has no `order_id`, only `buyer_id` / `seller_id` | Protocol ICD 5.7 | `fills.attribute()` infers our side from the company id and matches our resting orders FIFO on (node, commodity, side), honouring the limit |
+| Off-Earth actions outside a high-gain pass go to `command_queued` and run ticks later | Protocol 2; policy R7 | `Context.link_ok`: orders at an off-Earth node are proposed only during a pass. Earth nodes are always reachable |
+| The desk acted on stale data | R15 (10 ticks) | `Snapshots.data_tick`: if the data is older than 10 ticks, nothing new is sent; escalations still surface |
+| Reserve floor was $500k | R4 default $600k | `DeskConfig.reserve_floor_usd = 600_000` |
+| Halt still allowed stale cancels only | R1 safe-hold; `research/02` 7 | Halt and endgame cancel **every** resting order, so escrow returns to cash; no new buys or RFP bids |
+| No endgame | `research/02` 7, `research/09` issue 4 | `match_end_tick` (from `/v1/health` `default_match_ticks`): last 20% = cancel all, no buys, sell exports down; infrastructure is never touched |
+| Trading isn't the engine; exports are | `research/09` issue 1 | New every-tick play `scheduled()`: sells provenance-backed exports held at an Earth spaceport via `spot_trade`, sized so our own tonnes don't push `P(Q_world + q)` below the floor |
+| RFP bids ignored the Deals agent design | `research/12` (3 votes, median, band clamp) | `pricer.combine_votes()`: median of Claude votes clamped to [max(floor, 35% C), C]; >25% spread → floor held and escalated |
+| No Called Shots | `research/15`; `13` 10.4 `PredictionLedger.register` | Each sent order or export returns a `shots` row: `desk_fill` (uniform price in [limit, best opposing quote]) or `desk_export` (price after vs before our tonnes). Grade it against `order_fill` / revenue |
+| Inbound DMs not handled | `research/14` 4.3, canary C4 | `dm_signals()` → always an escalation; the body is carried as `untrusted_body`, never parsed into an action |
+| Licensing had no floor | `research/09` licensing note | `risk.check_listing()`: `software_license` ≥ $150k |
+| Leaderboard parser guessed a flat shape | Protocol 3.1 `{tick, leaderboard: [{rank, score: {...}}]}` | Parser reads the nested `score` |
+| No per-tick action cap | Actions 1 (64 per batch and per tick) | Cancels and new actions together stay ≤ 64 per tick |
+| Desk could emit Earth buys | Mission fuel belongs to the daemon | `spot_trade` from the desk must be a sale (`delta_tonnes < 0`) |
+
+## Still open (CONFIRM at 10:30, needs live data)
+
+- JSON field names for orderbook, RFPs, listings and macro (`snapshots.py`, marked CONFIRM). Check `/v1/schema`.
+- Does `Q_world` include our own sale in the same tick? The export sizing assumes yes (conservative).
+- Endgame scoring cutoff tick and whether the match clock resets before scored play.
+- Do our Earth buys move other teams' prices? (`research/02` 6 experiment 6). Until then, no supply-denial play.
+
+## Wiring (once Phase 0 exists)
+
+| Desk input | Comes from (single writer, `13` 3.5) |
+| --- | --- |
+| `Snapshots.*` | `market_snapshots` (world) |
+| `our_orders` | `orders` (world) |
+| order fills | `fills` (ingest), then `fills.attribute()` |
+| `dm_rows` | `dm_inbox` (ingest, quarantined) |
+| `link_ok`, `custody`, `export_holdings` | `assembly_telemetry` / world cache |
+| `bands`, `export_floors`, `rfp_costs` | pricer (`payback_rows`, R14 bands in `policy_params`) |
+| `cfg.killed`, `cfg.tier2_unlocked` | `policy_params.halt`, `tier2_unlocked` |
+
+| Desk output | Goes to |
+| --- | --- |
+| `batches` | daemon `batches` (only the daemon dispatches) |
+| `shots` | `PredictionLedger.register(**shot)` |
+| `escalations` | Reviewer / human approval queue |
+| `trace` | `/status` and the judge trace |

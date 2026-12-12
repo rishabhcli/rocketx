@@ -1,0 +1,13 @@
+# Pinned 2026-12-12 at bootstrap (research/13 section 12). Python 3.12 in the container.
+# Pins are what PyPI resolved this morning; swap in the Friday wheel pins if they differ.
+anthropic==1.17.0
+httpx==0.29.0
+websockets==17.4
+sqlalchemy==2.1.10
+psycopg[binary]==3.3.10
+fastapi==0.168.0
+uvicorn[standard]==0.56.0
+pydantic==2.14.4
+azure-storage-blob==12.31.1
+pytest==9.2.0
+jsonschema==4.26.0

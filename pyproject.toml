@@ -1,0 +1,16 @@
+[project]
+name = "ground-segment"
+version = "0.1.0"
+description = "Space Race ground segment"
+requires-python = ">=3.12"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["ground_segment*", "flight_sw*", "tools*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["canary: prompt-injection and policy canaries C1-C8 (research/14 section 7)"]

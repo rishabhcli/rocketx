@@ -1,0 +1,198 @@
+"""One desk tick: snapshots -> signals -> playbook -> risk gate -> batches.
+
+Pure function of its inputs, so it is replay-safe: the same tick and inputs
+give the same idempotency keys, and the server dedupes a resend.
+"""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from . import constants as C
+from . import executor, pricer, risk, signals, snapshots
+from .playbook import Context, Escalation, Proposal, react, scheduled
+
+
+@dataclass
+class Snapshots:
+    """Raw public payloads for this tick (and a past one for trend signals)."""
+    orderbooks: dict[tuple[str, str], dict] = field(default_factory=dict)
+    rfps: dict | None = None
+    listings: dict | None = None
+    macro: dict | None = None
+    macro_past: dict | None = None
+    leaderboard: dict | None = None
+    leaderboard_past: dict | None = None
+    dm_rows: list[dict] = field(default_factory=list)   # dm_inbox rows (quarantined)
+    data_tick: int | None = None                        # tick of the newest packet/snapshot (R15)
+
+
+@dataclass
+class TickResult:
+    batches: list[dict] = field(default_factory=list)
+    escalations: list[Escalation] = field(default_factory=list)
+    blocked: list[tuple[Proposal, str]] = field(default_factory=list)
+    signals: list[signals.Signal] = field(default_factory=list)
+    trace: list[dict] = field(default_factory=list)
+    # Called Shots (research/15): PredictionLedger.register(**shot) for each, insert-only.
+    shots: list[dict] = field(default_factory=list)
+
+
+def tick(snap: Snapshots, ctx: Context, cfg: risk.DeskConfig, book: risk.Book,
+         our_company: str | None = None, our_orders: list[dict] | None = None,
+         service_floors: dict | None = None, seed: int | None = None,
+         match_end_tick: int | None = None) -> TickResult:
+    res = TickResult()
+    rng = random.Random(ctx.tick if seed is None else seed)
+    ctx.endgame = ctx.endgame or risk.in_endgame(cfg, ctx.tick, match_end_tick)
+    if snap.macro and not ctx.macro:
+        ctx.macro = snapshots.macro(snap.macro)
+    best = {}   # (node, commodity) -> (best_bid, best_ask) for fill shots
+
+    # Scout
+    for (node, com), payload in snap.orderbooks.items():
+        orders, _ = snapshots.orderbook(payload)
+        new = signals.book_signals(ctx.tick, node, com, orders, our_company)
+        for sg in new:
+            best[(node, com)] = (sg.data.get("best_bid"), sg.data.get("best_ask"))
+        res.signals += new
+    if snap.rfps:
+        res.signals += signals.rfp_signals(ctx.tick, snapshots.rfps(snap.rfps))
+    if snap.listings and service_floors:
+        res.signals += signals.listing_signals(ctx.tick, snapshots.listings(snap.listings),
+                                               service_floors, our_company)
+    if snap.macro and snap.macro_past:
+        res.signals += signals.macro_signals(ctx.tick, snapshots.macro(snap.macro),
+                                             snapshots.macro(snap.macro_past))
+    if snap.leaderboard and snap.leaderboard_past:
+        res.signals += signals.distress_signals(ctx.tick, snapshots.leaderboard(snap.leaderboard),
+                                                snapshots.leaderboard(snap.leaderboard_past), our_company)
+    res.signals += signals.dm_signals(ctx.tick, snap.dm_rows, our_company)
+
+    # Housekeeping first (always allowed, even when halted: R1 safe-hold).
+    # Endgame and halt pull everything so escrow returns to cash (research/02 7).
+    if cfg.killed or ctx.endgame:
+        cancels = executor.cancel_all(our_orders or [])
+    else:
+        cancels = executor.stale_cancels(our_orders or [], ctx.bands, ctx.tick)
+    for i in range(0, len(cancels), executor.MAX_ACTIONS_PER_BATCH):
+        res.batches.append(executor.build_batch("cancel", f"stale{i}", ctx.tick,
+                                                cancels[i:i + executor.MAX_ACTIONS_PER_BATCH]))
+
+    if cfg.killed:
+        res.trace.append({"tick": ctx.tick, "event": "killed", "signals": len(res.signals)})
+        return res
+    stale = snap.data_tick is not None and ctx.tick - snap.data_tick > cfg.stale_data_ticks
+    if stale:   # R15: act blind on nothing; escalations still surface
+        res.trace.append({"tick": ctx.tick, "event": "stale_data", "data_tick": snap.data_tick})
+
+    # Playbook -> risk gate -> executor
+    queued = 0
+    items = [(sig, it) for sig in res.signals for it in react(sig, ctx)]
+    items += [(it.signal, it) for it in scheduled(ctx)]
+    for sig, item in items:
+            if isinstance(item, Escalation):
+                res.escalations.append(item)
+                continue
+            if stale:
+                res.blocked.append((item, "R15 stale market data"))
+                continue
+            if queued >= executor.MAX_ACTIONS_PER_BATCH - len(cancels):
+                res.blocked.append((item, "64 actions per tick"))
+                continue
+            action = {"kind": item.kind, **item.params}
+            if item.kind == "post_market_order":
+                if ctx.endgame and action["side"] == "buy":
+                    res.blocked.append((item, "endgame: no new buys"))
+                    continue
+                action["quantity"] = executor.jitter_qty(action["quantity"], rng)
+                chk = risk.check_order(cfg, book, action["node_id"], action["commodity"],
+                                       action["side"], action["limit_price"], action["quantity"])
+            elif item.kind == "submit_rfp_bid":
+                chk = _check_rfp(cfg, book, action["ask_payout"])
+            elif item.kind == "spot_trade":
+                chk = _check_export(cfg, ctx, action)
+            elif item.kind == "publish_service_listing":
+                chk = risk.check_listing(cfg, action["service_kind"], action["unit_price"])
+            else:
+                chk = risk.Check(True)
+            if not chk.ok:
+                res.blocked.append((item, chk.reason))
+                continue
+            if chk.escalate:
+                res.escalations.append(Escalation(chk.reason, sig))
+                continue
+            batch = executor.build_batch(item.play, sig.subject, ctx.tick, [action])
+            res.batches.append(batch)
+            queued += 1
+            _book_it(book, action, ctx)
+            shot = _shot(action, ctx, best, batch["idempotency_key"])
+            if shot:
+                res.shots.append(shot)
+            res.trace.append({"tick": ctx.tick, "signal": sig.kind, "subject": sig.subject,
+                              "play": item.play, "action": action, "why": item.rationale[:280],
+                              "key": batch["idempotency_key"]})
+    return res
+
+
+def _check_export(cfg: risk.DeskConfig, ctx: Context, action: dict) -> risk.Check:
+    if not cfg.tier2_unlocked:
+        return risk.Check(False, "tier2 locked")
+    held = ctx.export_holdings.get((action["node_id"], action["commodity"]), 0.0)
+    if -action["delta_tonnes"] > held + 1e-9:
+        return risk.Check(False, "selling more than we hold")
+    return risk.Check(True)
+
+
+def _shot(action: dict, ctx: Context, best: dict, key: str) -> dict | None:
+    """A prediction row for the Called Shots ledger (13 10.4 register signature)."""
+    k = action["kind"]
+    if k == "post_market_order":
+        bid, ask = best.get((action["node_id"], action["commodity"]), (None, None))
+        other = bid if action["side"] == "sell" else ask
+        band = ctx.bands.get((action["node_id"], action["commodity"]))
+        res_px = (band.floor if action["side"] == "sell" else band.ceiling) if band else action["limit_price"]
+        lo, hi, pt = pricer.fill_shot(action["side"], action["limit_price"], res_px, other)
+        return {"kind": "desk_fill", "subject_ref": f"batch:{key}", "metric": "clearing_price",
+                "unit": "usd_per_t", "lo": round(lo, 2), "hi": round(hi, 2), "point": round(pt, 2),
+                "basis_ref": f"metric:orderbook:{action['node_id']}/{action['commodity']}@{ctx.tick}",
+                "due_tick": ctx.tick + action.get("ttl_ticks", 240)}
+    if k == "spot_trade":
+        curve, p_base = C.EXPORT_COMMODITIES[action["commodity"]]
+        m = ctx.macro[curve]
+        q = -action["delta_tonnes"]
+        hi = pricer.export_price(curve, m.q_world, m.q_cap, p_base)
+        lo = pricer.export_price(curve, m.q_world + q, m.q_cap, p_base)
+        return {"kind": "desk_export", "subject_ref": f"batch:{key}", "metric": "realized_price",
+                "unit": "usd_per_t", "lo": round(lo, 2), "hi": round(hi, 2), "point": round((lo + hi) / 2, 2),
+                "basis_ref": f"macro@{ctx.tick}", "due_tick": ctx.tick + 2}
+    return None
+
+
+def _check_rfp(cfg: risk.DeskConfig, book: risk.Book, ask: float) -> risk.Check:
+    if not cfg.tier2_unlocked:
+        return risk.Check(False, "tier2 locked")
+    bond = 0.10 * ask
+    if book.liquid_cash - bond < cfg.reserve_floor_usd:
+        return risk.Check(False, "bond breaches reserve floor")
+    if ask > cfg.escalate_notional_usd:
+        return risk.Check(True, f"RFP ask ${ask:,.0f} needs Reviewer", escalate=True)
+    return risk.Check(True)
+
+
+def _book_it(book: risk.Book, action: dict, ctx: Context | None = None) -> None:
+    """Reserve exposure in-tick so two proposals can't both use the same headroom."""
+    if action["kind"] == "post_market_order":
+        pair = (action["node_id"], action["commodity"])
+        book.resting_orders += 1
+        if action["side"] == "buy":
+            n = action["limit_price"] * action["quantity"]
+            book.exposure[pair] = book.exposure.get(pair, 0.0) + n
+            book.liquid_cash -= n
+        else:
+            book.custody[pair] = book.custody.get(pair, 0.0) - action["quantity"]
+    elif action["kind"] == "submit_rfp_bid":
+        book.liquid_cash -= 0.10 * action["ask_payout"]
+    elif action["kind"] == "spot_trade" and ctx is not None:
+        pair = (action["node_id"], action["commodity"])
+        ctx.export_holdings[pair] = ctx.export_holdings.get(pair, 0.0) + action["delta_tonnes"]
