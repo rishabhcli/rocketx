@@ -16,8 +16,12 @@ DISH_HALF_DEG = 118.0
 PAD_DISH_CAPEX_USD = 900_000.0       # $650k pad + $250k dish (spec)
 DISH_CAPEX_USD = 250_000.0
 
-# research/13 §9.2 option keys: [T3] duties that hold 330 K on an Earth-built bus.
-CLUSTER_OPTIONS = (("cluster_leo_duty0.43", 0.43), ("cluster_geo_duty0.61", 0.61))
+# Duties that hold 330 K on our real kit (live catalog 2026-12-12: 2 x 120 kW solar, 180 + 30 kW heat
+# rejection; `plan_math.py bus --solar-kw 240 --rad-cap-kw 210`): LEO 0.879 (power and thermal), GEO 1.249.
+# research/13 §9.2 names the keys cluster_<orbit>_duty<X> "or the duties from plan_math bus with live numbers".
+LEO_DUTY, GEO_DUTY = 0.88, 1.25
+LEO_KEY, GEO_KEY = f"cluster_leo_duty{LEO_DUTY:.2f}", f"cluster_geo_duty{GEO_DUTY:.2f}"
+CLUSTER_OPTIONS = ((LEO_KEY, LEO_DUTY), (GEO_KEY, GEO_DUTY))
 
 
 def pass_fraction(n_dishes: int) -> float:
@@ -85,7 +89,6 @@ class Inputs:
 ASSUMED_CLUSTER_CAPEX = 1_500_000.0    # placeholder until the kit's catalog cost is read
 ASSUMED_FLIGHT_COST = 1_000_000.0       # [E7] middle case
 ASSUMED_PAYLOAD_VALUE = 0.0
-GEO_DUTY, LEO_DUTY = 0.61, 0.43        # [T3] duties that hold 330 K on an Earth-built bus
 PLANNING_DUTY = GEO_DUTY               # policy: new clusters go to GEO when reachable
 # research/13 §9.2 lists n1..n3; n4..n6 are additive so R16 has a row when LEO needs 4 clusters for the dish.
 DISH_ROW_CLUSTERS = (1, 2, 3, 4, 5, 6)

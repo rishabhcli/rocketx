@@ -1,7 +1,7 @@
 """What the company should build next, ranked by code from the payback math (read-only, no LLM).
 
 The Strategist digest and Mission Control read this so the agents act on the same priorities:
-  1. Every new compute kit goes to GEO when a flight program can reach it (GEO duty 0.61 vs LEO 0.43).
+  1. Every new compute kit goes to GEO when a flight program can reach it (real kit: GEO duty 1.25 vs LEO 0.88).
   2. The second pad + ground dish is ordered as soon as it clears the 600-tick rule (R16), counting
      kits already in flight, so the 12-tick pad build finishes as the tipping cluster comes online.
   3. Satellites are paid in cash, never credit (their payback is longer than the 600-tick credit rule).
@@ -89,13 +89,13 @@ def recommend(conn: Connection) -> list[dict]:
     if reach:
         out.append({"action": f"Send the next compute kit to GEO ({geo_node or 'GEO node [CONFIRM]'})",
                     "why": f"GEO earns ${geo_rev:,.0f}/tick vs LEO ${leo_rev:,.0f}/tick (+{geo_rev / leo_rev - 1:.0%}); "
-                           f"{reach_why}", "refs": ["metric:payback:cluster_geo_duty0.61",
-                                                    "metric:payback:cluster_leo_duty0.43"], "priority": "high"})
+                           f"{reach_why}", "refs": [f"metric:payback:{pb.GEO_KEY}",
+                                                    f"metric:payback:{pb.LEO_KEY}"], "priority": "high"})
     else:
         out.append({"action": "Qualify a GEO-capable flight program (S2); fly the next kit to LEO only if GEO "
                               "would delay it",
                     "why": f"GEO earns ${geo_rev:,.0f}/tick vs LEO ${leo_rev:,.0f}/tick (+{geo_rev / leo_rev - 1:.0%}); "
-                           f"{reach_why}", "refs": ["metric:payback:cluster_geo_duty0.61"], "priority": "high"})
+                           f"{reach_why}", "refs": [f"metric:payback:{pb.GEO_KEY}"], "priority": "high"})
 
     # 2. Second pad + dish
     fleet = duties + [geo if (reach and (not d or "geo" in d.lower())) else leo for _, d in in_flight]
@@ -119,12 +119,12 @@ def recommend(conn: Connection) -> list[dict]:
                     "refs": [f"metric:payback:second_pad_dish_n{min(need or 6, 6)}"], "priority": "next"})
 
     # 3. Funding rule
-    kit_pb = conn.execute(text("SELECT payback_ticks FROM payback_rows WHERE option_key = 'cluster_geo_duty0.61' "
-                               "ORDER BY tick DESC LIMIT 1")).scalar()
+    kit_pb = conn.execute(text("SELECT payback_ticks FROM payback_rows WHERE option_key = :k "
+                               "ORDER BY tick DESC LIMIT 1"), {"k": pb.GEO_KEY}).scalar()
     out.append({"action": "Pay for kits in cash; do not draw credit for them",
                 "why": f"kit payback {kit_pb:,.0f} ticks > 600-tick credit rule" if kit_pb else
                        "kit payback is above the 600-tick credit rule at Earth-buildable duty",
-                "refs": ["metric:payback:cluster_geo_duty0.61"], "priority": "rule"})
+                "refs": [f"metric:payback:{pb.GEO_KEY}"], "priority": "rule"})
     for i, r in enumerate(out, 1):
         r["rank"] = i
         r["basis"] = macro_ref

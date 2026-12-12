@@ -80,7 +80,12 @@ def _kit(args) -> int:
             catalog = json.load(f)
     specs = kit.parse_modules(catalog)
     counts = kit.size_counts(specs, comms=args.comms)
-    p = kit.plan(specs, counts, cash_usd=args.cash)
+    markup = float((((catalog.get("economy") or {}).get("company") or {}).get("earth_import_markup")) or 1.0)
+    home = os.environ.get("HOME_SPACEPORT", "earth_esrange")
+    ports = catalog.get("earth_spaceports") or []
+    mult = next((float(sp.get("manufacturing_cost_mult") or 1) for sp in (ports.values() if isinstance(ports, dict)
+                 else ports) if isinstance(sp, dict) and sp.get("id") == home), 1.0)
+    p = kit.plan(specs, counts, cash_usd=args.cash, cost_mult=markup * mult)
     company = args.company or os.environ.get("COMPANY_NAME") or "<Company>"
     print(kit.table(p, company, args.destination))
     print()

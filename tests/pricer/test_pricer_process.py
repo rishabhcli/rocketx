@@ -98,8 +98,9 @@ def test_payback_uses_kit_cost_from_cached_catalog(engine):
         _pulse(c, 100, 4_000_000)
     process.step(engine, process.State())
     with engine.begin() as c:
-        cap, src = c.execute(text("SELECT capex_usd, inputs_json FROM payback_rows "
-                                  "WHERE option_key = 'cluster_leo_duty0.43'")).one()
+        from ground_segment.pricer import payback as pb
+        cap, src = c.execute(text("SELECT capex_usd, inputs_json FROM payback_rows WHERE option_key = :k"),
+                             {"k": pb.LEO_KEY}).one()
     assert cap == pytest.approx(1_060_000 * 1.08) and json.loads(src)["capex_usd"]["source"] == "catalog"
 
 

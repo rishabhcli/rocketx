@@ -40,7 +40,7 @@ def payback_inputs(conn, tick: int) -> payback.Inputs:
             inp.q_world_compute = float(c["q_world"] or 0.0)
             inp.q_cap_compute = float(c["q_cap"])
             inp.macro_tick = mtick
-    # Our operating clusters and the duty each can hold (GEO 0.61, LEO 0.43 on an Earth-built bus).
+    # Our operating clusters and the duty each can hold (payback.GEO_DUTY / LEO_DUTY for the real kit).
     from sqlalchemy import text as _t
     duties = []
     for (subj,) in conn.execute(_t("SELECT subject_ref FROM missions WHERE workflow = 'asset_care' "
@@ -54,10 +54,28 @@ def payback_inputs(conn, tick: int) -> payback.Inputs:
     mods = store.catalog_section(conn, "modules")
     if mods:
         specs = kit.parse_modules({"modules": mods})
-        k = kit.plan(specs, kit.size_counts(specs))
+        k = kit.plan(specs, kit.size_counts(specs), cost_mult=kit_cost_mult(conn))
         if k.insured_cost_usd:
             inp.cluster_capex_usd = k.insured_cost_usd
     return inp
+
+
+def kit_cost_mult(conn) -> float:
+    """Earth build cost = import_cost x earth_import_markup x home spaceport manufacturing_cost_mult
+    (live catalog: 1.25 and Esrange 0.92). Readback after register_blueprint is the final word."""
+    econ = store.catalog_section(conn, "economy") or {}
+    markup = float(((econ.get("company") or {}).get("earth_import_markup")) or 1.0)
+    home = None
+    w = conn.execute(__import__("sqlalchemy").text(
+        "SELECT payload_json FROM world_snapshots WHERE source = 'whoami' ORDER BY tick DESC LIMIT 1")).scalar()
+    if w:
+        home = (__import__("json").loads(w) or {}).get("home_spaceport_id")
+    mult = 1.0
+    ports = store.catalog_section(conn, "earth_spaceports") or []
+    for sp in (ports.values() if isinstance(ports, dict) else ports):
+        if isinstance(sp, dict) and sp.get("id") == home:
+            mult = float(sp.get("manufacturing_cost_mult") or 1.0)
+    return markup * mult
 
 
 def start_experiment(engine: Engine, n: int, action_ref: str, spend_usd: float, tick: int) -> dict | None:
@@ -101,7 +119,7 @@ def due_shots(conn, tick: int) -> list[dict]:
         node = conn.execute(text("SELECT node_id FROM assembly_telemetry WHERE assembly_id = :a ORDER BY tick DESC "
                                  "LIMIT 1"), {"a": r.subject_ref}).scalar() or ""
         orbit = "geo" if "geo" in node else "leo"
-        key = "cluster_geo_duty0.61" if orbit == "geo" else "cluster_leo_duty0.43"
+        key = payback.GEO_KEY if orbit == "geo" else payback.LEO_KEY
         others = max(0, len(operating) - 1) * payback.CLUSTER_PFLOPS * payback.pass_fraction(1)
         out.append(shots.asset_revenue(r.subject_ref, orbit, 1, max(0.0, q_world - others), q_cap, key))
     clusters = max(1, len(operating))

@@ -33,6 +33,7 @@ class ModuleSpec:
     battery_kwh: float | None = None
     area_m2: float | None = None
     vacuum_only: bool = False
+    heat_gen_kw: float | None = None
     raw: dict = field(default_factory=dict)
 
 
@@ -60,13 +61,17 @@ def parse_modules(catalog: dict | list) -> dict[str, ModuleSpec]:
             continue
         out[kind] = ModuleSpec(
             kind=kind,
-            dry_mass_t=_f(m, "dry_mass_t", "mass_t", "dry_mass"),
-            cost_usd=_f(m, "build_cost_usd", "cost_usd", "cost", "price_usd"),
-            power_kw=_f(m, "power_kw", "power_output_kw", "rated_kw", "power_draw_kw"),
-            heat_rejection_kw=_f(m, "heat_rejection_kw", "p_rad_cap_kw", "rejection_kw"),
-            battery_kwh=_f(m, "capacity_kwh", "battery_kwh", "storage_kwh"),
+            # live catalog (confirmed): mass_t, import_cost, power_gen_kw, power_draw_kw, heat_reject_kw,
+            # heat_gen_kw, storage_kwh
+            dry_mass_t=_f(m, "mass_t", "dry_mass_t", "dry_mass"),
+            cost_usd=_f(m, "import_cost", "build_cost_usd", "cost_usd", "cost", "price_usd"),
+            power_kw=(_f(m, "power_gen_kw") or 0) - (_f(m, "power_draw_kw") or 0)
+            if ("power_gen_kw" in m or "power_draw_kw" in m) else _f(m, "power_kw", "power_output_kw", "rated_kw"),
+            heat_rejection_kw=_f(m, "heat_reject_kw", "heat_rejection_kw", "p_rad_cap_kw", "rejection_kw"),
+            battery_kwh=_f(m, "storage_kwh", "capacity_kwh", "battery_kwh"),
             area_m2=_f(m, "area_m2", "panel_area_m2"),
             vacuum_only=bool(m.get("vacuum_only", False)),
+            heat_gen_kw=_f(m, "heat_gen_kw"),
             raw=m)
     return out
 
@@ -110,7 +115,9 @@ class KitPlan:
                 f"--rad-cap-kw {self.rad_cap_kw or 0:.1f} --batt-kwh {self.batt_kwh or 0:.1f} --node {node}")
 
 
-def plan(specs: dict[str, ModuleSpec], counts: dict[str, int], cash_usd: float | None = None) -> KitPlan:
+def plan(specs: dict[str, ModuleSpec], counts: dict[str, int], cash_usd: float | None = None,
+         cost_mult: float = 1.0) -> KitPlan:
+    """cost_mult = earth_import_markup x home manufacturing_cost_mult (live: 1.25 x 0.92 at Esrange)."""
     missing = [k for k, n in counts.items() if n and k not in specs]
     def total(attr):
         vals = [(getattr(specs[k], attr), n) for k, n in counts.items() if n and k in specs]
@@ -122,6 +129,7 @@ def plan(specs: dict[str, ModuleSpec], counts: dict[str, int], cash_usd: float |
         v = getattr(s, attr) if s else None
         return None if v is None else abs(v) * counts.get(kind, 0)
     mass, cost = total("dry_mass_t"), total("cost_usd")
+    cost = None if cost is None else cost * cost_mult
     insured = None if cost is None else cost * (1 + INSURANCE_PREMIUM)
     return KitPlan(
         counts=counts, mass_t=mass, cost_usd=cost, insured_cost_usd=insured,

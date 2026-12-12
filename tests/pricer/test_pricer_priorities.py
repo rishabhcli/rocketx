@@ -27,6 +27,12 @@ def _cluster(c, i, node):
          link_tier="high_gain_pass", shape="full", payload_json="{}")
 
 
+def _live_macro(c):   # the real saturation captured 2026-12-12
+    _ins(c, "market_snapshots", snapshot_id="m1", tick=199, source="macro", fetched_ms=1, payload_json=json.dumps(
+        {"sectors": {"orbital_compute": {"tick_world_supply": 262.0, "demand_capacity": 95.2,
+                                         "base_price_usd": 620.0, "clearing_price_usd": 222.3}}}))
+
+
 def _geo_program(c):
     _ins(c, "catalog_cache", section="nodes", content_sha256="x", payload_json=json.dumps({"leo_return": {}, "geo_ring": {}}),
          fetched_ms=1)
@@ -52,25 +58,27 @@ def test_without_geo_program_ask_s2_first(engine):
 def test_dish_waits_then_preorders_before_the_tipping_cluster(engine):
     with engine.begin() as c:
         _geo_program(c)
-        _cluster(c, 1, "geo_ring")
-        _cluster(c, 2, "geo_ring")
+        _live_macro(c)
+        for i in (1, 2, 3):
+            _cluster(c, i, "geo_ring")
         r = priorities.recommend(c)
-        assert r[1]["action"] == "Second pad + dish after cluster 3"
-        # A third GEO kit is in flight: order the pad now so its 12-tick build finishes in time.
+        assert r[1]["action"] == "Second pad + dish after cluster 4"
+        # A fourth GEO kit is in flight: order the pad now so its 12-tick build finishes in time.
         _ins(c, "missions", mission_id="LM-D-9-0", workflow="launch_mission", subject_ref="v", state="FUELED",
              state_since_tick=190, params_json=json.dumps({"payload_kind": "compute_kit", "destination_node": "geo_ring"}),
              created_ms=9, updated_ms=9)
         r = priorities.recommend(c)
     assert r[1]["action"].startswith("Request the second pad with ground dish now") and r[1]["priority"] == "high"
-    assert r[1]["refs"] == ["metric:payback:second_pad_dish_n3"]
+    assert r[1]["refs"] == ["metric:payback:second_pad_dish_n4"]
 
 
-def test_leo_fleet_needs_four(engine):
+def test_leo_fleet_needs_more_clusters(engine):
     with engine.begin() as c:
+        _live_macro(c)
         for i in range(3):
             _cluster(c, i, "leo_return")
         r = priorities.recommend(c)
-    assert r[1]["action"] == "Second pad + dish after cluster 4"
+    assert r[1]["action"] == "Second pad + dish after cluster 6"
     assert r[2]["priority"] == "rule"
 
 

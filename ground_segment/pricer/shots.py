@@ -10,7 +10,8 @@ from __future__ import annotations
 from . import payback as pb
 
 # [E2] duty band per lane: the asset_revenue range spans the duty we expect to hold.
-DUTY_BAND = {"leo": (0.43, 0.449), "geo": (0.61, 0.66)}
+# Duty band per orbit for the real kit: ~10% below the bus-check duty up to it.
+DUTY_BAND = {"leo": (pb.LEO_DUTY * 0.9, pb.LEO_DUTY), "geo": (pb.GEO_DUTY * 0.9, pb.GEO_DUTY)}
 
 
 def asset_revenue(assembly_id: str, orbit: str, n_dishes: int, q_rival: float, q_cap: float,

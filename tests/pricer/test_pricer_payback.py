@@ -42,7 +42,7 @@ def test_build_rows_keys_and_sources():
     rows = pb.build_rows(tick=120, inputs=pb.Inputs(cluster_capex_usd=1_200_000, q_world_compute=9.0,
                                                     q_cap_compute=90.0, macro_tick=118))
     keys = [r["option_key"] for r in rows]
-    assert keys == ["cluster_leo_duty0.43", "cluster_geo_duty0.61"] + \
+    assert keys == [pb.LEO_KEY, pb.GEO_KEY] + \
         [f"second_pad_dish_n{n}" for n in range(1, 7)] + ["starter_reflight"]
     for r in rows:
         assert r["tick"] == 120 and r["lane"] in ("a_launch", "b_compute")
@@ -59,13 +59,15 @@ def test_build_rows_keys_and_sources():
 def test_dish_rows_use_real_duty_not_100_percent():
     rows = pb.build_rows(1, pb.Inputs(q_world_compute=0.0, q_cap_compute=90.0, macro_tick=1))
     n2 = next(r for r in rows if r["option_key"] == "second_pad_dish_n2")
-    assert json.loads(n2["inputs_json"])["duty"] == {"value": 0.61, "source": "assumed"}   # GEO-first plan
-    assert n2["payback_ticks"] == pytest.approx(900_000 / pb.dish_gain(2, 0.61), abs=0.1)   # ~819, not 520
-    leo = pb.build_rows(1, pb.Inputs(cluster_duties=[0.43, 0.43]))
+    assert json.loads(n2["inputs_json"])["duty"] == {"value": pb.GEO_DUTY, "source": "assumed"}   # GEO-first plan
+    assert n2["payback_ticks"] == pytest.approx(900_000 / pb.dish_gain(2, pb.GEO_DUTY), abs=0.1)
+    leo = pb.build_rows(1, pb.Inputs(cluster_duties=[pb.LEO_DUTY, pb.LEO_DUTY]))
     assert json.loads(leo[3]["inputs_json"])["duty"]["source"] == "asset_care"
 
 
 def test_clusters_needed_for_the_dish_rule():
-    assert pb.clusters_for_dish(1.0) == 2          # plan_math [E3] at duty 1.0
-    assert pb.clusters_for_dish(0.61) == 3         # GEO: dish clears 600 ticks at 3 clusters
-    assert pb.clusters_for_dish(0.43) == 4         # LEO: needs 4 -> GEO gets the dish sooner
+    assert pb.clusters_for_dish(1.0) == 2          # plan_math [E3] at duty 1.0, no rivals
+    assert pb.clusters_for_dish(0.61) == 3 and pb.clusters_for_dish(0.43) == 4   # old Earth-bus duties
+    # Live 2026-12-12: compute saturated (262 PFLOP/tick vs demand capacity 95.2) with the real kit duties
+    assert pb.clusters_for_dish(pb.GEO_DUTY, q_rival=262.0, q_cap=95.2) == 4
+    assert pb.clusters_for_dish(pb.LEO_DUTY, q_rival=262.0, q_cap=95.2) == 6

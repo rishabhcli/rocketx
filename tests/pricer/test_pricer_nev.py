@@ -34,8 +34,10 @@ def test_verdicts():
 
 
 def test_shots_shapes():
-    a = shots.asset_revenue("asm-004", "leo", 1, 0.0, 90.0, "cluster_leo_duty0.43")
-    assert a["kind"] == "asset_revenue" and a["unit"] == "usd_per_tick" and a["lo"] < 813 < a["hi"]
+    from ground_segment.pricer import payback as pb
+    a = shots.asset_revenue("asm-004", "leo", 1, 0.0, 90.0, pb.LEO_KEY)
+    expect = pb.cluster_revenue(1, 1, pb.LEO_DUTY * 0.95, 0.0, 90.0)
+    assert a["kind"] == "asset_revenue" and a["unit"] == "usd_per_tick" and a["lo"] < expect < a["hi"]
     p = shots.payback_shot("CX-D-4-0", 274.3, made_tick=500, basis_key="second_pad_dish_n1")
     assert (p["lo"], p["hi"], p["due_tick"]) == (205.7, 342.9, 843)
     n = shots.nev_experiment("NX-2", -24_000, -4_000, -14_000, 812)
