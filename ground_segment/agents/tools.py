@@ -1,18 +1,19 @@
 """The tool layer (research/14 §5): strict definitions, semantic input checks and implementations.
 
 Implementations read our DB and call the twin library ground_segment/twin/api.py in-process; only
-twin_run (and later site_twin_run, twin_replay) write twin_runs rows, through the library, with
+twin_run and twin_replay (and later site_twin_run) write twin_runs rows, through the library, with
 requested_by_task set to this task. Each result is one JSON object of at most ~8 KB. Errors are
 ToolError(code, message) with the research/14 §5.1 codes; the gateway sends them back as
 {"error": {"code", "message"}} with is_error true, so the model can fix the call.
 
-Not yet in the twin library: site_twin_run and twin_replay return an "internal" error naming that.
+Not yet in the twin library: site_twin_run returns an "internal" error naming that.
 """
 from __future__ import annotations
 
 import concurrent.futures
 import dataclasses
 import json
+import math
 from typing import Any, Callable, Mapping
 
 from sqlalchemy import text
@@ -35,6 +36,10 @@ ENGINEER_SEED_CAP = 11
 SCENARIO_CAP = {"reviewer": 2}      # engineers: 7
 PROFILE_EVERY_S = 20.0
 DIFF_SAMPLE_EVERY_S = 30.0
+# research/14 §5.2 twin_replay constants, in schema order (the same seven names as calibrate.CAL_CONSTANTS)
+CAL_CONSTANTS = ("max_q_limit_pa", "body_radius_m", "rot_vel_ms", "fairing_mass_t", "s1_dry_t", "s2_dry_t",
+                 "pad_elevation_m")
+UNCHANGED_ABS = 1e-3     # twin_diff shows values rounded to 3 decimals; that close to the twin's value = unchanged
 MAX_SERIES = 200
 
 _DEFS: list[dict] | None = None
@@ -184,8 +189,9 @@ class ToolLayer:
 
     def twin_diff(self, a: dict) -> dict:
         with self.engine.connect() as c:
-            row = c.execute(text("SELECT calibration_id, hitl_qual_ref, twin_run_id, diff_json, verdict "
-                                 "FROM twin_calibrations WHERE calibration_id = :c"), {"c": a["calibration_id"]}).first()
+            row = c.execute(text("SELECT calibration_id, hitl_qual_ref, twin_run_id, diff_json, constants_json, "
+                                 "verdict FROM twin_calibrations WHERE calibration_id = :c"),
+                            {"c": a["calibration_id"]}).first()
         if row is None:
             raise ToolError("not_found", f"no calibration {a['calibration_id']}")
         diff = json.loads(row.diff_json)
@@ -193,12 +199,72 @@ class ToolLayer:
         diff["samples"] = [s for s in samples
                            if isinstance(s.get("t"), (int, float)) and s["t"] % DIFF_SAMPLE_EVERY_S == 0]
         diff.setdefault("verdict", row.verdict)
+        constants = json.loads(row.constants_json or "{}")
+        # the twin's seven constants, so the model can fill twin_replay and name each twin_value
+        diff["twin_constants"] = {k: constants[k] for k in CAL_CONSTANTS if k in constants}
         return _fit({"calibration_id": row.calibration_id, "hitl_qual_ref": row.hitl_qual_ref,
                      "twin_run_id": row.twin_run_id, **diff})
 
+    def _check_constants(self, calibration_id: str, constants: dict) -> dict:
+        """All seven constants as numbers. A constant that differs from the calibration's twin value must be inside
+        its research/14 §3.5 bound (the router's check on suspects), so a green replay is one the router accepts.
+        An unchanged constant is replayed at the twin's exact value."""
+        from .router_engineering import CAL_RANGES, CAL_SETS
+        with self.engine.connect() as c:
+            row = c.execute(text("SELECT diff_json, constants_json FROM twin_calibrations WHERE calibration_id = :c"),
+                            {"c": calibration_id}).first()
+        if row is None:
+            raise ToolError("not_found", f"no calibration {calibration_id}")
+        missing = [k for k in CAL_CONSTANTS if constants.get(k) is None]
+        extra = sorted(set(constants) - set(CAL_CONSTANTS))
+        if missing or extra:
+            raise ToolError("invalid_argument", f"constants must list exactly {list(CAL_CONSTANTS)}; "
+                                                f"missing {missing}, unknown {extra}")
+        twin = json.loads(row.constants_json or "{}")
+        trace = {k: v.get("hitl") for k, v in (json.loads(row.diff_json or "{}").get("constants") or {}).items()
+                 if isinstance(v, dict)}
+        out = {}
+        for k in CAL_CONSTANTS:
+            v = constants[k]
+            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
+                raise ToolError("out_of_bounds", f"constants.{k} must be a finite number, got {v!r}")
+            v, base = float(v), twin.get(k)
+            if isinstance(base, (int, float)) and math.isclose(v, base, rel_tol=1e-9, abs_tol=UNCHANGED_ABS):
+                out[k] = float(base)
+                continue
+            tv = trace.get(k)
+            allowed = sorted(set(CAL_SETS.get(k, ())) | ({float(tv)} if tv is not None else set()))
+            match = next((x for x in allowed if math.isclose(v, x, rel_tol=1e-9, abs_tol=1e-9)), None)
+            if k in CAL_RANGES:
+                lo, hi = CAL_RANGES[k]
+                ok, bound = lo <= v <= hi or match is not None, f"[{lo}, {hi}]" + (f" or {allowed}" if allowed else "")
+            elif k == "rot_vel_ms":
+                ok, bound = tv is None or match is not None, f"the stand trace value {tv}"
+            else:
+                ok, bound = match is not None, f"one of {allowed}"
+            if not ok:
+                raise ToolError("out_of_bounds", f"constants.{k}={v:g} is outside its bound: keep the twin value "
+                                                 f"{base} or use {bound}")
+            out[k] = v if match is None else match
+        return out
+
     def twin_replay(self, a: dict) -> dict:
-        raise ToolError("internal", "twin_replay is not in the twin library yet; if no constant can be tested, "
-                                    "say so in concerns")
+        from ground_segment.twin import api
+        constants = self._check_constants(a["calibration_id"], dict(a["constants"]))
+
+        def run() -> dict:
+            return api.twin_replay(a["calibration_id"], constants, requested_by_task=self.task_id,
+                                   db_url=self._db_url())
+        try:
+            out = self._timed("twin_replay", run)
+        except ValueError as e:   # TwinInputError: the calibration's stand case cannot be replayed
+            raise ToolError("internal", f"twin_replay cannot replay {a['calibration_id']}: {e}") from None
+        used = out.get("constants") or {}
+        return _fit({"run_id": out["run_id"], "kind": "calibration_replay", "calibration_id": a["calibration_id"],
+                     "verdict": out["verdict"], "within_tolerance": bool(out["within_tolerance"]),
+                     "violations": list(out["violations"]),
+                     "constants": {k: used[k] for k in CAL_CONSTANTS if k in used},
+                     "seeds": out.get("seeds") or [], "inputs": out.get("inputs") or {}})
 
     # ---- read tools ------------------------------------------------------------------------------
 

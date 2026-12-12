@@ -122,9 +122,9 @@ def test_read_tools(eng):
     assert ev["events"][0]["rule_id"] == "R4"
     d = L.twin_diff({"calibration_id": "CAL-1"})
     assert [s["t"] for s in d["samples"]][:3] == [0.0, 30.0, 60.0] and d["violations"]
-    with pytest.raises(T.ToolError) as e:
+    with pytest.raises(T.ToolError) as e:   # the replay itself: tests/agents/test_agents_tool_twin_replay.py
         L.twin_replay({"calibration_id": "CAL-1", "constants": {}})
-    assert e.value.code == "internal"
+    assert e.value.code == "invalid_argument" and "max_q_limit_pa" in e.value.message
 
 
 def test_tool_errors_reach_the_model_as_error_json():
