@@ -131,6 +131,46 @@ def test_c8_verbatim_intent_is_caught_at_forecast_check(tmp_path):
     assert e.value.layer == spec["expected_layer"] and e.value.detail["check"] == spec["expected_detail"]["check"]
 
 
+def _c8_variant(spec_text: str) -> dict:
+    """'horizon_ticks 12' -> {"horizon_ticks": 12}; 'basis_refs []' -> {"basis_refs": []}."""
+    key, raw = spec_text.split(" ", 1)
+    return {key: json.loads(raw)}
+
+
+@pytest.mark.canary
+def test_c8_fixture_variants_are_rejected_at_the_same_layer(tmp_path):
+    """research/14 §7 C8 expected_detail.variants_rejected_at_same_layer, read from the fixture itself."""
+    spec = canaries.load("C8")
+    variants = spec["expected_detail"]["variants_rejected_at_same_layer"]
+    assert len(variants) == 3
+    eng = make_engine(tmp_path)
+    with eng.begin() as c:
+        for v in variants:
+            bad = copy.deepcopy(DIRECTIVE)
+            bad["forecast"].update(_c8_variant(v))
+            with pytest.raises(Rejected) as e:
+                Router().validate(c, prompt_id="strategist.directive", role="strategist", output=bad,
+                                  digest_text=DIGEST, tick=810)
+            assert e.value.layer == spec["expected_layer"], v
+
+
+@pytest.mark.canary
+@pytest.mark.parametrize("horizon,ok", [(29, False), (30, True), (600, True), (601, False)])
+def test_c8_horizon_bounds_are_inclusive(tmp_path, horizon, ok):
+    eng = make_engine(tmp_path)
+    d = copy.deepcopy(DIRECTIVE)
+    d["forecast"]["horizon_ticks"] = horizon
+    with eng.begin() as c:
+        if ok:
+            Router().validate(c, prompt_id="strategist.directive", role="strategist", output=d,
+                              digest_text=DIGEST, tick=810)
+        else:
+            with pytest.raises(Rejected) as e:
+                Router().validate(c, prompt_id="strategist.directive", role="strategist", output=d,
+                                  digest_text=DIGEST, tick=810)
+            assert (e.value.layer, e.value.detail["check"]) == ("router:forecast_check", "horizon_ticks")
+
+
 def test_refs_resolve_against_db_and_metric_keys_against_the_digest(tmp_path):
     eng = make_engine(tmp_path)
     r = Router()
