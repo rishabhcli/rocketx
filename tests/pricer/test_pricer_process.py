@@ -46,7 +46,7 @@ def test_samples_payback_and_experiment_1(engine):
         _macro(c, 99)
     st = process.State()
     out = process.step(engine, st)
-    assert out["samples"] == 1 and out["payback_rows"] == 6
+    assert out["samples"] == 1 and out["payback_rows"] == 9
     with engine.begin() as c:
         rows = c.execute(text("SELECT option_key, payback_ticks FROM payback_rows ORDER BY tick DESC LIMIT 5")).all()
         assert len(rows) == 5

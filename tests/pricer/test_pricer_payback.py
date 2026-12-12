@@ -42,8 +42,8 @@ def test_build_rows_keys_and_sources():
     rows = pb.build_rows(tick=120, inputs=pb.Inputs(cluster_capex_usd=1_200_000, q_world_compute=9.0,
                                                     q_cap_compute=90.0, macro_tick=118))
     keys = [r["option_key"] for r in rows]
-    assert keys == ["cluster_leo_duty0.43", "cluster_geo_duty0.61", "second_pad_dish_n1",
-                    "second_pad_dish_n2", "second_pad_dish_n3", "starter_reflight"]
+    assert keys == ["cluster_leo_duty0.43", "cluster_geo_duty0.61"] + \
+        [f"second_pad_dish_n{n}" for n in range(1, 7)] + ["starter_reflight"]
     for r in rows:
         assert r["tick"] == 120 and r["lane"] in ("a_launch", "b_compute")
         src = json.loads(r["inputs_json"])

@@ -67,7 +67,7 @@ def test_pricer_samples_once_whoami_arrives(engine):
                   {"p": json.dumps({"company_id": "co_01", "tick": 800, "cash_usd": 3_421_850.5,
                                     "net_economic_value": 3_421_850.5})})
     out = process.step(engine, process.State())
-    assert out["samples"] == 40 and out["payback_rows"] == 6
+    assert out["samples"] == 40 and out["payback_rows"] == 9
     with engine.begin() as c:
         e = economy.economy(c)
         assert c.execute(text("SELECT verdict FROM nev_experiments WHERE experiment_id = 'NX-1'")).scalar() == "confirmed"

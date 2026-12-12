@@ -87,6 +87,8 @@ ASSUMED_FLIGHT_COST = 1_000_000.0       # [E7] middle case
 ASSUMED_PAYLOAD_VALUE = 0.0
 GEO_DUTY, LEO_DUTY = 0.61, 0.43        # [T3] duties that hold 330 K on an Earth-built bus
 PLANNING_DUTY = GEO_DUTY               # policy: new clusters go to GEO when reachable
+# research/13 §9.2 lists n1..n3; n4..n6 are additive so R16 has a row when LEO needs 4 clusters for the dish.
+DISH_ROW_CLUSTERS = (1, 2, 3, 4, 5, 6)
 
 
 def fleet_duty(duties: list[float] | None) -> tuple[float, str]:
@@ -129,7 +131,7 @@ def build_rows(tick: int, inputs: Inputs) -> list[dict]:
 
     # Second dish: at the duty our clusters actually run (duty 1.0 overstated the gain 1.6-2.3x).
     duty, duty_src = fleet_duty(inputs.cluster_duties)
-    for n in (1, 2, 3):
+    for n in DISH_ROW_CLUSTERS:
         gain = dish_gain(n, duty, q_rival, q_cap)
         add("b_compute", f"second_pad_dish_n{n}", PAD_DISH_CAPEX_USD, gain,
             {**common, "clusters_served": _src(n, "assumed"), "duty": _src(round(duty, 3), duty_src),

@@ -98,6 +98,14 @@ def status_revenue(conn: Connection) -> dict:
 
 # ---- full live ledger --------------------------------------------------------
 
+def _priorities(conn) -> list[dict]:
+    from .priorities import recommend
+    try:
+        return recommend(conn)
+    except Exception as e:   # a ranking bug must never take the money panel down
+        return [{"rank": 1, "action": "priorities unavailable", "why": repr(e)[:200], "refs": [], "priority": "info"}]
+
+
 def economy(conn: Connection, burn_window: int = 60) -> dict:
     s = _latest_sample(conn)
     first = conn.execute(text("SELECT tick, nev_usd, cash_usd FROM nev_samples ORDER BY tick LIMIT 1")).first()
@@ -208,5 +216,6 @@ def economy(conn: Connection, burn_window: int = 60) -> dict:
             "inventories": inventories, "inventories_as_of_tick": int(inv_row[0]) if inv_row else None},
         "desk": {"open_orders": desk_open, "fills": desk_fills},
         "payback": payback_rows, "nev_experiments": experiments,
+        "priorities": _priorities(conn),
         "series": {"nev": _series(conn, "nev_usd"), "cash": _series(conn, "cash_usd")},
     }
