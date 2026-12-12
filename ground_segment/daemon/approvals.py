@@ -3,13 +3,15 @@
 One approvals row per intent_ref, idempotent:
   (a) twin_calibrations verdict 'within_tolerance', or a calibration_proposals row approved by review
       -> rule R3, intent_ref 'calibration:<CAL-n>', deadline now + 900 ticks
-  (b) other R3 intents (via raise_approval) -> deadline now + 120 ticks
+  (b) every other R3 intent: each non-canary policy_blocks row with rule_id 'R3' (intent_ref = the block's)
+      -> deadline now + 120 ticks; raise_approval is also callable directly
   (c) rulings with decision 'escalate_human' -> intent_ref 'ruling:<RU-n>', deadline now + 120 ticks
 A pending row past its deadline becomes 'expired' (R3 default: deny). The twin pipeline locks a calibration
 only after its row is 'approved'; the daemon never writes twin_calibrations.
 """
 from __future__ import annotations
 
+import json
 import logging
 
 from sqlalchemy import text
@@ -57,6 +59,16 @@ def sync(conn: Connection, tick: int) -> dict:
             "SELECT ruling_id, subject_ref, why FROM rulings WHERE decision = 'escalate_human' ORDER BY created_tick")):
         a = raise_approval(conn, intent_ref=f"ruling:{rid}", tick=tick, deadline_ticks=DEFAULT_DEADLINE_TICKS,
                            summary=f"Strategist escalated {subject}: {why}")
+        raised += [a] if a else []
+    for (ref, kind, detail) in conn.execute(text(
+            "SELECT intent_ref, intent_kind, detail_json FROM policy_blocks WHERE rule_id = 'R3' AND canary = 0 "
+            "ORDER BY created_ms, block_id")).all():
+        try:
+            reason = json.loads(detail or "{}").get("reason") or "human approval required"
+        except ValueError:
+            reason = "human approval required"
+        a = raise_approval(conn, intent_ref=ref, tick=tick, deadline_ticks=DEFAULT_DEADLINE_TICKS,
+                           summary=f"R3 {kind} {ref}: {reason}")
         raised += [a] if a else []
     expired = conn.execute(text("""UPDATE approvals SET status = 'expired', decided_by = 'deadline', decided_ms = :t
                                    WHERE status = 'pending' AND deadline_tick < :tick"""),
