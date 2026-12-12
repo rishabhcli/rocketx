@@ -27,8 +27,9 @@ def engine():
 
 
 def _launch_and_fly(engine, sim, mid, outcome="success"):
-    tick(engine, sim)                                    # GO poll: everything go but the sweep -> sweep starts
-    _, sent = tick(engine, sim)                          # sweep 50/50 -> go row -> launch batch
+    tick(engine, sim)                                    # entering AWAITING_WEATHER: the live-shear sweep starts
+    tick(engine, sim)                                    # sweep 50/50, every station go -> register the flight shots
+    _, sent = tick(engine, sim)                          # shots registered -> go row -> launch batch
     assert sent == [(f"m:{mid}:launch:1", "queued")]
     sim.next_tick()
     sim.receipt(True, f"Launched {VEHICLE} -> sso_polar (azimuth 345.0 deg, transit tr-9f)", created_id="tr-9f")
@@ -236,6 +237,7 @@ def test_kill_and_restart_in_awaiting_weather_resends_the_same_launch_key(engine
     release_flight(engine)
     mid = walk_to_awaiting_weather(engine, sim)
     tick(engine, sim)
+    tick(engine, sim)
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:1", "queued")]
 
@@ -268,7 +270,7 @@ def test_restart_while_holding_resumes_without_a_second_poll_row(engine, monkeyp
     tick(engine, sim)
     tick(engine, sim)
     assert [p[1] for p in polls(engine)] == ["hold"]
-    install_twin(monkeypatch, FakeTwin())                # restart
+    fresh = install_twin(monkeypatch, FakeTwin())        # restart
     tick(engine, sim, executor=Executor())
     assert [p[1] for p in polls(engine)] == ["hold"]
     sim.next_tick(clearance="clear")
@@ -276,6 +278,7 @@ def test_restart_while_holding_resumes_without_a_second_poll_row(engine, monkeyp
     tick(engine, sim, executor=Executor())
     assert [p[1] for p in polls(engine)] == ["hold", "go"]
     assert state(engine, mid) == "AWAITING_WEATHER" and f"m:{mid}:launch:1" in batch_keys(engine)
+    assert fresh.runs == [] and len(fresh.registrations) == 1     # the persisted sweep survived the restart
 
 
 def test_sweep_runs_in_a_thread_and_the_loop_keeps_ticking(engine, monkeypatch):
@@ -298,8 +301,11 @@ def test_sweep_runs_in_a_thread_and_the_loop_keeps_ticking(engine, monkeypatch):
         assert sent == []
     assert polls(engine) == [] and state(engine, mid) == "AWAITING_WEATHER"
     gate.set()
-    pool.shutdown(wait=True)
+    go_poll.runner().wait(mid, "sweep", 5)
+    tick(engine, sim)                                    # 50/50 -> register the shots (also off the loop thread)
+    go_poll.runner().wait(mid, "shots", 5)
     _, sent = tick(engine, sim)
+    pool.shutdown(wait=True)
     assert sent == [(f"m:{mid}:launch:1", "queued")]
 
 
@@ -318,7 +324,8 @@ def test_restart_while_the_sweep_runs_starts_it_again(engine, monkeypatch):
     mid = walk_to_awaiting_weather(engine, sim)
     tick(engine, sim)                                    # sweep started, then the daemon dies
     fresh = install_twin(monkeypatch, FakeTwin())        # the restarted daemon's runner knows nothing of it
-    tick(engine, sim, executor=Executor())               # starts the sweep again (same subject)
+    tick(engine, sim, executor=Executor())               # starts the sweep again
+    tick(engine, sim, executor=Executor())               # registers the shots
     _, sent = tick(engine, sim, executor=Executor())
     gate.set()
     pool.shutdown(wait=True)
@@ -343,7 +350,7 @@ def test_drop_kit_before_upload_launches_without_kits(engine, monkeypatch):
         tick(engine, sim)
     sim.next_tick()
     sim.receipt(True, "Bound")
-    for _ in range(4):
+    for _ in range(5):
         tick(engine, sim)
     launch = [b for b in sim.sent if ":launch:" in b["idempotency_key"]]
     assert len(launch) == 1 and "kits" not in launch[0]["actions"][0]

@@ -207,8 +207,8 @@ def test_prediction_ids_are_written_before_the_launch_batch(engine, monkeypatch)
         return real(conn, batch_id, actions, **kw)
 
     monkeypatch.setattr(dispatcher, "create_batch", create_batch)
-    tick(engine, sim)
-    tick(engine, sim)
+    for _ in range(3):
+        tick(engine, sim)
     (go_rows, regs) = seen
     assert [(d, json.loads(p)) for d, p, _ in go_rows] == [("go", ["PR-1", "PR-2", "PR-3", "PR-4"])]
     assert regs == [("TR-41", f"batch:m:{mid}:launch:1")]
@@ -234,7 +234,8 @@ def test_sweep_under_50_of_50_holds_and_registers_nothing(engine, monkeypatch):
 
     twin.passed = 50                                     # the shear drops: sweep again, under the same key
     sim.next_tick(shear=4.0)
-    tick(engine, sim)
+    tick(engine, sim)                                    # stale -> re-run
+    tick(engine, sim)                                    # 50/50 -> shots
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:1", "queued")]
     assert [r["wind_shear_ms"] for r in twin.runs] == [7.0, 4.0]
@@ -247,6 +248,7 @@ def test_a_registration_exception_still_launches(engine, monkeypatch):
     release_flight(engine)
     mid = walk_to_awaiting_weather(engine, sim)
     tick(engine, sim)
+    tick(engine, sim)
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:1", "queued")]
     assert [(p[1], json.loads(p[2])) for p in polls(engine)] == [("go", [])]
@@ -258,6 +260,7 @@ def test_registration_returning_no_ids_still_launches(engine, monkeypatch):
     sim = Sim(engine)
     release_flight(engine)
     mid = walk_to_awaiting_weather(engine, sim)
+    tick(engine, sim)
     tick(engine, sim)
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:1", "queued")] and json.loads(polls(engine)[0][2]) == []
@@ -287,9 +290,26 @@ def test_a_sweep_that_raises_holds_then_retries_after_ten_ticks(engine, monkeypa
         assert sent == []
     sim.next_tick()
     tick(engine, sim)                                    # 10 ticks later: started again
+    tick(engine, sim)                                    # 50/50 -> shots
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:1", "queued")]
     assert [p[1] for p in polls(engine)] == ["hold", "go"]
+
+
+def test_a_stale_sweep_is_rerun_under_the_same_key_when_no_shots_were_registered(engine, monkeypatch):
+    twin = install_twin(monkeypatch, FakeTwin())
+    sim = Sim(engine)
+    release_flight(engine)
+    mid = walk_to_awaiting_weather(engine, sim)
+    sim.next_tick(clearance="caution")
+    tick(engine, sim)                                    # the sweep starts at once, even while weather holds
+    assert len(twin.runs) == 1 and [p[1] for p in polls(engine)] == ["hold"]
+    tick(engine, sim)
+    assert params(engine, mid)["live_sweep"]["run_id"] == "TR-41"
+    sim.next_tick(clearance="clear", shear=7.6)          # a small move (< 1.0 m/s): still valid
+    tick(engine, sim)
+    _, sent = tick(engine, sim)
+    assert sent == [(f"m:{mid}:launch:1", "queued")] and len(twin.runs) == 1
 
 
 def test_a_stale_sweep_with_shots_moves_to_a_new_launch_key(engine, monkeypatch):
@@ -297,17 +317,36 @@ def test_a_stale_sweep_with_shots_moves_to_a_new_launch_key(engine, monkeypatch)
     sim = Sim(engine)
     release_flight(engine)
     mid = walk_to_awaiting_weather(engine, sim)
-    tick(engine, sim)                                    # sweep at 7.0 m/s passes and registers on launch:1
-    sim.next_tick(clearance="caution")
-    tick(engine, sim)                                    # ...but the weather turned: hold, no launch
+    tick(engine, sim)                                    # sweep at 7.0 m/s
+    tick(engine, sim)                                    # 50/50 at GO: the shots register on launch:1...
+    sim.next_tick(clearance="caution", shear=9.5)
+    tick(engine, sim)                                    # ...but the weather turned and the shear moved: no launch
     assert [p[1] for p in polls(engine)] == ["hold"]
-    assert params(engine, mid)["live_sweep"]["prediction_ids"] == ["PR-1", "PR-2", "PR-3", "PR-4"]
-    sim.next_tick(clearance="clear", shear=9.5)          # clear again at another shear: the old shots don't apply
-    tick(engine, sim)
+    assert params(engine, mid)["launch_attempt"] == 2 and len(twin.runs) == 2
+    sim.next_tick(clearance="clear")
+    tick(engine, sim)                                    # the new sweep (9.5 m/s) -> shots on launch:2
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:2", "queued")]
     assert twin.registrations == [("TR-41", f"batch:m:{mid}:launch:1"), ("TR-42", f"batch:m:{mid}:launch:2")]
+    assert [r["wind_shear_ms"] for r in twin.runs] == [7.0, 9.5]
     assert [k for k in batch_keys(engine) if ":launch:" in k] == [f"m:{mid}:launch:2"]
+
+
+def test_an_old_sweep_is_rerun(engine, monkeypatch):
+    twin = install_twin(monkeypatch, FakeTwin())
+    sim = Sim(engine)
+    release_flight(engine)
+    mid = walk_to_awaiting_weather(engine, sim)
+    sim.next_tick(clearance="scrub")
+    tick(engine, sim)
+    tick(engine, sim)                                    # done at this tick
+    sim.tick += go_poll.STALE_SWEEP_TICKS + 1
+    sim.pulse(clearance="clear")
+    tick(engine, sim)                                    # older than STALE_SWEEP_TICKS: run it again
+    assert len(twin.runs) == 2
+    tick(engine, sim)
+    _, sent = tick(engine, sim)
+    assert sent == [(f"m:{mid}:launch:1", "queued")]
 
 
 def test_long_hold_sets_last_error_once(engine, monkeypatch):
@@ -334,14 +373,15 @@ def test_launch_receipt_not_ok_repolls_under_a_new_key(engine, monkeypatch):
     sim = Sim(engine)
     release_flight(engine)
     mid = walk_to_awaiting_weather(engine, sim)
-    tick(engine, sim)
-    tick(engine, sim)
+    for _ in range(3):
+        tick(engine, sim)
     sim.next_tick()
     sim.receipt(False, "launch_transit rejected: pad weather scrub")
-    tick(engine, sim)                                    # partial -> launch:2 after a fresh poll and sweep
-    tick(engine, sim)
+    tick(engine, sim)                                    # partial -> launch:2: a fresh poll, the same valid sweep
+    tick(engine, sim)                                    # new shots on launch:2
     _, sent = tick(engine, sim)
     assert sent == [(f"m:{mid}:launch:2", "queued")]
     assert [p[1] for p in polls(engine)] == ["go", "go"]
-    assert [r[1] for r in twin.registrations] == [f"batch:m:{mid}:launch:1", f"batch:m:{mid}:launch:2"]
+    assert twin.registrations == [("TR-41", f"batch:m:{mid}:launch:1"), ("TR-41", f"batch:m:{mid}:launch:2")]
+    assert len(twin.runs) == 1
     assert params(engine, mid)["launch_failures"] == 1

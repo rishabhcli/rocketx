@@ -17,12 +17,13 @@ from sqlalchemy.engine import Connection
 
 from ground_segment.daemon import go_poll, policy
 from ground_segment.daemon.launch_mission import _clear_hold, _hold
-from ground_segment.daemon.workflow import Batch, Checkpoint, GoPollRow, Note, RecordUpload, StartSweep
+from ground_segment.daemon.workflow import (Batch, Checkpoint, GoPollRow, Note, RecordUpload, RegisterShots,
+                                            StartSweep)
 
 log = logging.getLogger("daemon.launch_flight")
 
 STATES = ("FUELED", "UPLOADED", "PROGRAM_BOUND", "AWAITING_WEATHER", "LAUNCHED", "IN_TRANSIT", "ARRIVED", "DEPLOYED")
-EFFECTS = (RecordUpload, GoPollRow, StartSweep)
+EFFECTS = (RecordUpload, GoPollRow, StartSweep, RegisterShots)
 FAILED_STATUSES = ("partial", "rejected", "failed")
 
 UPLOAD_MAX_ATTEMPTS = 1      # compile error -> FAILED (should be impossible after G0)
@@ -204,13 +205,13 @@ def _payload_mass_t(params, flight, has_kit) -> float:
     return float(((flight or {}).get("envelope") or {}).get("payload_mass_t_max") or 0.0)
 
 
-def _sweep_kwargs(subject, params, world, flight, go, action, has_kit) -> dict:
+def _sweep_kwargs(params, flight, go, action, has_kit) -> dict:
     return {"program_hash": flight["program_hash"], "params": flight.get("params") or {},
             "source_text": flight.get("source_text"), "destination_node": action["destination_node"],
             "spaceport_id": params.get("spaceport_id"), "launch_azimuth_deg": action["launch_azimuth_deg"],
             "payload_mass_t": _payload_mass_t(params, flight, has_kit),
-            "wind_shear_ms": (go.get("weather") or {}).get("wind_shear_ms"), "subject_ref": subject,
-            "spaceport": go.get("spaceport"), "db_url": None}
+            "wind_shear_ms": (go.get("weather") or {}).get("wind_shear_ms"), "spaceport": go.get("spaceport"),
+            "db_url": None}
 
 
 def _awaiting_weather(mid, params, world, batches, has_kit) -> list:
@@ -222,58 +223,74 @@ def _awaiting_weather(mid, params, world, batches, has_kit) -> list:
     go = world.get("go") or {}
     flight = world.get("flight_program")
     tick = world.get("tick")
-    weather = go.get("weather") or {}
-    shear = weather.get("wind_shear_ms")
-    live = go.get("live")
+    shear = (go.get("weather") or {}).get("wind_shear_ms")
+    live, shots = go.get("live"), go.get("shots")
     steps: list = []
+
+    # Registered shots are kept the moment they exist (they name this launch key; a restart must not lose them).
+    if shots and shots.get("state") in ("done", "error") and params.get("live_shots") != shots:
+        steps.append(Note({"live_shots": shots}))
+    # A finished sweep is kept while it stands for this launch, and re-run once it is stale.
     if live and live.get("state") == "done":
-        swept = live.get("wind_shear_ms")
-        if shear is not None and swept is not None and abs(float(shear) - float(swept)) >= go_poll.SHEAR_TOLERANCE_MS:
-            # A sweep stands only for the shear it ran at: sweep again. If its shots were registered against
-            # this launch key, the next sweep (and its shots) needs a new key; the unused ones void (research/13 10.4).
-            if live.get("prediction_ids"):
+        if live.get("done_tick") is None:
+            live = {**live, "done_tick": tick}
+        stale = go_poll.sweep_stale(live, shear, tick, (go.get("calibration") or {}).get("calibration_id"))
+        if stale:
+            if (shots or {}).get("prediction_ids"):
+                # its shots are registered against this key: the next sweep's shots need a new launch key
+                # (the unused ones void, research/13 section 10.4)
                 n += 1
                 key = f"m:{mid}:launch:{n}"
-            live = None
-            steps.append(Note({"launch_attempt": n, "live_sweep": None}))
+            log.info("go_sweep_stale mission=%s run=%s reason=%s", mid, live.get("run_id"), stale)
+            steps.append(Note({"launch_attempt": n, "live_sweep": None, "live_shots": None}))
+            live = shots = None
         elif params.get("live_sweep") != live:
-            steps.append(Note({"live_sweep": live}))         # survives a restart: no second sweep for this key
+            steps.append(Note({"live_sweep": live}))
     subject = f"batch:{key}"
+    if shots and shots.get("subject_ref") != subject:
+        shots = None
 
     action = _launch_action(params, world, flight, has_kit)
+    # The sweep starts as soon as the mission waits for weather (it takes minutes; research/10 section 2.1 step 12)
+    state = (live or {}).get("state")
+    retry = state == "error" and tick is not None and tick - int(live.get("tick") or 0) >= go_poll.SWEEP_RETRY_TICKS
+    if (state is None or retry) and go_poll.g2_passed(go) and flight is not None and shear is not None \
+            and action["assembly_id"]:
+        steps.append(StartSweep(_sweep_kwargs(params, flight, go, action, has_kit)))
+        live, state = {"state": "running", "tick": tick, "wind_shear_ms": shear}, "running"
+
     intent = {"kind": "batch", "step": "launch", "mission_id": mid, "idempotency_key": key, "actions": [action],
               "est_cost_usd": go_poll.LAUNCH_EST_COST_USD, "committed_usd": float(params.get("committed_usd") or 0.0),
               "max_spend_usd": params.get("max_spend_usd")}
     votes = go_poll.stations(go, world, intent, live, params)
     others_go = all(v["vote"] == "go" for v in votes if v["station"] != "sweep")
-
-    # The live-shear sweep runs only when every other station says go. While it runs the decision is pending,
-    # so no go_polls row is written (a row per change of decision, never per tick).
-    state = (live or {}).get("state")
-    if others_go and go_poll.g2_passed(go) and flight is not None and action["assembly_id"]:
-        retry = state == "error" and tick is not None and tick - int(live.get("tick") or 0) >= go_poll.SWEEP_RETRY_TICKS
-        if state in (None, "idle") or retry:
-            return steps + [StartSweep(subject, _sweep_kwargs(subject, params, world, flight, go, action, has_kit))]
-        if state == "running":
-            return steps
-
-    decision = go_poll.decide(votes)
-    clearance = go_poll.clearance_of(go)
     policy_vote = next(v for v in votes if v["station"] == "policy")
     if policy_vote["vote"] == "no_go":
         steps += _hold({"allowed": False, "rule_id": policy_vote["ref"], "detail": policy_vote["detail"]}, key, params)
     else:
         steps += _clear_hold(params)
 
-    if decision == "go":
-        # (3) the go_polls row with the flight shots' ids, then (4) the launch batch, in that order, one transaction
-        preds = list(live.get("prediction_ids") or [])
-        return steps + [GoPollRow("go", votes, preds, clearance, shear), Batch(key, "launch", n, [action], 0.0),
-                        Note({"launch_attempt": n})]
+    if others_go and state == "running":
+        return steps              # only the sweep is outstanding: the decision is pending, so no go_polls row yet
+    if others_go and go_poll.sweep_passed(live):
+        # GO: (2) register the flight shots off the loop thread, then (3) the go_polls row with their ids,
+        # then (4) the launch batch, in that order and in one transaction.
+        sstate = (shots or {}).get("state")
+        if sstate is None:
+            return steps + [RegisterShots(subject, live["run_id"])]
+        if sstate == "running":
+            return steps
+        preds = list(shots.get("prediction_ids") or [])
+        err = shots.get("registration_error") or shots.get("error")
+        if err:
+            next(v for v in votes if v["station"] == "sweep")["detail"]["registration_error"] = err
+        return steps + [GoPollRow("go", votes, preds, go_poll.clearance_of(go), shear),
+                        Batch(key, "launch", n, [action], 0.0), Note({"launch_attempt": n})]
 
+    decision = go_poll.decide(votes)
     last = go.get("last_poll")
     if last is None or last["decision"] != decision:
-        steps.append(GoPollRow(decision, votes, [], clearance, shear))
+        steps.append(GoPollRow(decision, votes, [], go_poll.clearance_of(go), shear))
     elif tick is not None and tick - int(last["tick"]) > go_poll.LONG_HOLD_TICKS:
         # TODO(S1/S3): the Strategist event for a hold or scrub > 60 ticks is a spawner rule (the daemon never inserts
         # agent_tasks): agents/spawner.py already fires strat:ev:scrub:<tick//60> from telemetry. For other holds the
@@ -301,7 +318,7 @@ def _launch_outcome(mid, key, n, b, params) -> list:
         if failures >= LAUNCH_MAX_FAILURES:
             return [Note({"launch_failures": failures, "last_error": f"{key} not ok ({failures} launch failures)"}),
                     Checkpoint("FAILED", "launch_partial", evidence_ref=b["evidence_ref"], idempotency_key=key)]
-        return [Note({"launch_failures": failures, "launch_attempt": n + 1, "live_sweep": None,
+        return [Note({"launch_failures": failures, "launch_attempt": n + 1, "live_shots": None,
                       "last_error": f"{key} not ok: re-polling"})]
     if status in ("rejected", "failed"):  # 400 / 401: a payload or auth bug, never resent verbatim
         return [Note({"last_error": f"{key} {status}"}),
@@ -448,8 +465,10 @@ def add_world(conn: Connection, mission: dict, params: dict, w: dict) -> None:
     if state == "AWAITING_WEATHER":
         subject = f"batch:m:{mid}:launch:{int(params.get('launch_attempt') or 1)}"
         go = go_poll.load_facts(conn, mission, params, flight)
-        kept = params.get("live_sweep")
-        go["live"] = kept if kept and kept.get("subject_ref") == subject else go_poll.runner().status(mid, subject)
+        go["live"] = params.get("live_sweep") or go_poll.runner().status(mid, "sweep")
+        kept = params.get("live_shots")
+        go["shots"] = kept if kept and kept.get("subject_ref") == subject else \
+            go_poll.runner().status(mid, "shots", subject)
         w["go"] = go
     if state == "IN_TRANSIT":
         key = f"m:{mid}:launch:{int(params.get('launch_attempt') or 1)}"
@@ -485,4 +504,7 @@ def apply_effect(conn: Connection, mission: dict, step, tick: int) -> None:
     elif isinstance(step, GoPollRow):
         go_poll.insert_poll(conn, mid, tick, step)
     elif isinstance(step, StartSweep):
-        go_poll.runner().submit(mid, step.subject_ref, tick, go_poll.run_sweep_job, step.kwargs)
+        go_poll.runner().submit(mid, "sweep", tick, go_poll.run_sweep_job, step.kwargs)
+    elif isinstance(step, RegisterShots):
+        go_poll.runner().submit(mid, "shots", tick, go_poll.register_shots_job,
+                                {"run_id": step.run_id, "subject_ref": step.subject_ref, "db_url": None})

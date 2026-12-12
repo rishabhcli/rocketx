@@ -4,9 +4,10 @@ Nine stations vote in this fixed order: lint (G0), twin (G1), sweep (G2 + the li
 stand (G3), calibration (lock), weather (R6), policy (evaluate() on the launch batch, R6 excluded) and budget
 (R4/R5 headroom). Decision: any no_go -> no_go; otherwise any hold -> hold; otherwise go.
 
-Everything here is DB reads (load_facts), pure functions (stations, decide) or the one go_polls INSERT. The
-live-shear sweep runs through the twin library in a thread executor (SweepRunner) so the 1 Hz loop keeps ticking:
-the executor starts the job, and a later tick's reducer reads its result from the world.
+Everything here is DB reads (load_facts), pure functions (stations, decide) or the one go_polls INSERT. The twin
+library work runs in a thread executor (SweepRunner) so the 1 Hz loop keeps ticking: the 50-seed live-shear sweep
+(minutes) starts on entering AWAITING_WEATHER, and the flight shots register at GO; the executor starts each job
+and a later tick's reducer reads its result from the world.
 """
 from __future__ import annotations
 
@@ -28,7 +29,15 @@ log = logging.getLogger("daemon.go_poll")
 STATIONS = ("lint", "twin", "sweep", "reviewer", "stand", "calibration", "weather", "policy", "budget")
 CLEARANCES = ("clear", "caution", "scrub")
 SWEEP_SEEDS = list(range(1, 51))      # the live-shear sweep: seeds 1-50 (research/13 sections 7.2, 10.2 G2)
-SHEAR_TOLERANCE_MS = 0.5              # a finished sweep stands for the live shear it ran at, within this
+# A 50-seed sweep takes minutes (measured > 5 min on the dev laptop), so research/10 section 2.1 step 12 applies:
+# the sweep starts as soon as the mission enters AWAITING_WEATHER and its result is used at GO while it is valid.
+# It goes stale when the live shear has moved materially since it ran (max(1.0 m/s, 10% of the swept shear)),
+# when it is older than STALE_SWEEP_TICKS, or when the locked calibration changed; a stale sweep is re-run.
+# STALE_SWEEP_TICKS = 360 is 15 min at the live 2.5 s/tick: about 3x the measured sweep, so a finished sweep
+# is still usable when the weather clears, but a sweep from an earlier weather window is not.
+SHEAR_MATERIAL_MS = 1.0
+SHEAR_MATERIAL_FRAC = 0.10
+STALE_SWEEP_TICKS = 360
 SWEEP_RETRY_TICKS = 10                # a sweep that raised is retried after this many ticks
 LONG_HOLD_TICKS = 60                  # hold or scrub longer than this -> the Strategist event (section 7.2)
 # [CONFIRM] whether launch_transit charges anything at the home pad. Fuel is bought in the fuel step, so the
@@ -133,6 +142,24 @@ def sweep_passed(live: dict | None) -> bool:
     return total == len(SWEEP_SEEDS) and int(live.get("passed") or 0) == total and live.get("all_ok") is not False
 
 
+def shear_moved(swept_ms: float | None, live_ms: float | None) -> bool:
+    if swept_ms is None or live_ms is None:
+        return False
+    return abs(float(live_ms) - float(swept_ms)) >= max(SHEAR_MATERIAL_MS, SHEAR_MATERIAL_FRAC * abs(float(swept_ms)))
+
+
+def sweep_stale(live: dict, live_shear_ms: float | None, tick: int | None, calibration_id: str | None) -> str | None:
+    """Why a finished sweep no longer stands for this launch, or None while it does."""
+    if shear_moved(live.get("wind_shear_ms"), live_shear_ms):
+        return f"live shear {live_shear_ms} m/s vs {live.get('wind_shear_ms')} m/s swept"
+    done = live.get("done_tick")
+    if tick is not None and done is not None and tick - int(done) > STALE_SWEEP_TICKS:
+        return f"older than {STALE_SWEEP_TICKS} ticks (done at tick {done})"
+    if calibration_id and live.get("calibration_id") and calibration_id != live["calibration_id"]:
+        return f"calibration {calibration_id} replaced {live['calibration_id']}"
+    return None
+
+
 def g2_passed(facts: dict) -> bool:
     rows = (facts.get("quals") or {}).get("G2") or []
     return bool(rows and rows[0]["passed"])
@@ -153,8 +180,6 @@ def _sweep(rows: list[dict], live: dict | None) -> dict:
     ref = f"twin:{live['run_id']}" if live.get("run_id") else g2_ref
     detail = {"g2_ref": g2_ref, "passed": live.get("passed"), "total": live.get("total"),
               "wind_shear_ms": live.get("wind_shear_ms"), "calibration_id": live.get("calibration_id")}
-    if live.get("registration_error"):
-        detail["registration_error"] = live["registration_error"]
     if sweep_passed(live):
         return _vote("sweep", "go", ref, **detail)
     return _vote("sweep", "hold", ref, reason=f"live-shear sweep {live.get('passed')}/{live.get('total')}", **detail)
@@ -271,51 +296,67 @@ def insert_poll(conn: Connection, mission_id: str, tick: int, row: GoPollRow) ->
 # ---- the live-shear sweep, off the loop thread -------------------------------------------------
 
 class SweepRunner:
-    """One sweep job per mission, keyed by the launch subject_ref its shots are registered against."""
+    """Background jobs per mission, off the 1 Hz loop thread: 'sweep' (the live-shear sweep, minutes) and 'shots'
+    (registering the flight shots at GO, a few inserts). The reducer reads their status from the world."""
 
     def __init__(self, executor: Executor | None = None):
         self._executor = executor
-        self._jobs: dict[str, dict] = {}
+        self._jobs: dict[tuple[str, str], dict] = {}
         self._lock = threading.Lock()
 
     def _pool(self) -> Executor:
         if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="go-sweep")
+            # 2 workers: a GO-time shot registration never queues behind another mission's multi-minute sweep
+            self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="go-sweep")
         return self._executor
 
-    def submit(self, mission_id: str, subject_ref: str, tick: int, fn, kwargs: dict) -> bool:
-        """Start fn(**kwargs) unless the same subject is already running. Returns True if started."""
+    def submit(self, mission_id: str, kind: str, tick: int, fn, kwargs: dict) -> bool:
+        """Start fn(**kwargs) unless this mission's job of this kind is still running. Returns True if started."""
         with self._lock:
-            j = self._jobs.get(mission_id)
-            if j and j["subject_ref"] == subject_ref and not j["future"].done():
+            j = self._jobs.get((mission_id, kind))
+            if j and not j["future"].done():
                 return False
             fut = self._pool().submit(fn, **kwargs)
-            self._jobs[mission_id] = {"subject_ref": subject_ref, "future": fut, "tick": tick,
-                                      "wind_shear_ms": kwargs.get("wind_shear_ms")}
-        log.info("go_sweep_started mission=%s subject=%s tick=%s shear=%s", mission_id, subject_ref, tick,
-                 kwargs.get("wind_shear_ms"))
+            self._jobs[(mission_id, kind)] = {"future": fut, "tick": tick, "subject_ref": kwargs.get("subject_ref"),
+                                              "wind_shear_ms": kwargs.get("wind_shear_ms")}
+        log.info("go_job_started mission=%s kind=%s tick=%s", mission_id, kind, tick)
         return True
 
-    def status(self, mission_id: str, subject_ref: str) -> dict | None:
+    def wait(self, mission_id: str, kind: str, timeout: float | None = None) -> None:
+        """Block until the job finishes (tests and shutdown only; the loop never calls this)."""
         with self._lock:
-            j = self._jobs.get(mission_id)
-        if j is None or j["subject_ref"] != subject_ref:
+            j = self._jobs.get((mission_id, kind))
+        if j is not None:
+            try:
+                j["future"].result(timeout)
+            except Exception:
+                pass
+
+    def status(self, mission_id: str, kind: str, subject_ref: str | None = None) -> dict | None:
+        with self._lock:
+            j = self._jobs.get((mission_id, kind))
+        if j is None or (subject_ref is not None and j["subject_ref"] != subject_ref):
             return None
-        base = {"subject_ref": subject_ref, "tick": j["tick"], "wind_shear_ms": j["wind_shear_ms"]}
+        base = {"tick": j["tick"]}
+        if kind == "sweep":
+            base["wind_shear_ms"] = j["wind_shear_ms"]
+        else:
+            base["subject_ref"] = j["subject_ref"]
         f = j["future"]
         if not f.done():
             return {**base, "state": "running"}
         exc = f.exception()
         if exc is not None:
             return {**base, "state": "error", "error": repr(exc)[:300]}
-        res = f.result() or {}
-        out = {**base, "state": "done", "run_id": res.get("run_id"), "passed": int(res.get("passed") or 0),
-               "total": int(res.get("total") or 0), "all_ok": bool(res.get("all_ok")),
-               "prediction_ids": [str(p) for p in (res.get("prediction_ids") or []) if isinstance(p, str)]}
-        if res.get("calibration_id"):
-            out["calibration_id"] = res["calibration_id"]
-        if res.get("registration_error"):
-            out["registration_error"] = str(res["registration_error"])[:200]
+        res = dict(f.result() or {})
+        out = {**base, "state": "done"}
+        if kind == "sweep":
+            out.update(run_id=res.get("run_id"), passed=int(res.get("passed") or 0), total=int(res.get("total") or 0),
+                       all_ok=bool(res.get("all_ok")), calibration_id=res.get("calibration_id"))
+        else:
+            out["prediction_ids"] = [str(p) for p in (res.get("prediction_ids") or []) if isinstance(p, str)]
+            if res.get("registration_error"):
+                out["registration_error"] = str(res["registration_error"])[:200]
         return out
 
 
@@ -350,11 +391,9 @@ def _register_spaceport(twin, spaceport: dict | None) -> None:
 
 def run_sweep_job(*, program_hash: str, params: dict, source_text: str | None, destination_node: str,
                   spaceport_id: str, launch_azimuth_deg: float, payload_mass_t: float, wind_shear_ms: float,
-                  subject_ref: str, spaceport: dict | None = None, db_url: str | None = None) -> dict:
-    """Runs in the sweep thread, through the twin library (S2): the 50-seed sweep at the live shear on the locked
-    calibration, then, only for a 50/50 sweep, the four 'flight' called shots on subject_ref
-    (batch:m:<mission_id>:launch:<n>). A failing registration never blocks the launch (research/13 section 10.4
-    invariant 4): it is logged and the launch goes with no prediction ids. A failing sweep raises -> the station holds."""
+                  spaceport: dict | None = None, db_url: str | None = None) -> dict:
+    """Runs in the background thread, through the twin library (S2): seeds 1-50 at the live shear on the locked
+    calibration. A failing sweep raises, and the sweep station holds."""
     from ground_segment.twin import api as twin     # imported lazily: the daemon only needs it at GO
     from ground_segment.twin import calibrate
     from ground_segment.twin.params import read_params
@@ -373,17 +412,21 @@ def run_sweep_job(*, program_hash: str, params: dict, source_text: str | None, d
                              calibration_id=cal.calibration_id if cal is not None else None, db_url=db_url,
                              base_source=source_text)
     s = twin.summary(run_id, db_url=db_url)
-    out = {"run_id": run_id, "passed": int(s.get("pass_count") or 0), "total": int(s.get("run_count") or 0),
-           "all_ok": bool(s.get("passed")), "calibration_id": cal.calibration_id if cal is not None else None,
-           "prediction_ids": []}
-    if not sweep_passed({"state": "done", **out}):
-        return out                                   # no launch at this shear: nothing to predict
+    return {"run_id": run_id, "passed": int(s.get("pass_count") or 0), "total": int(s.get("run_count") or 0),
+            "all_ok": bool(s.get("passed")), "calibration_id": cal.calibration_id if cal is not None else None}
+
+
+def register_shots_job(*, run_id: str, subject_ref: str, db_url: str | None = None) -> dict:
+    """At GO, before the launch batch: the four 'flight' shots from the sweep run, on subject_ref
+    (batch:m:<mission_id>:launch:<n>). Never raises: a failing registration never blocks the launch
+    (research/13 section 10.4 invariant 4); the launch goes with no prediction ids."""
     try:
-        out["prediction_ids"] = [str(p) for p in (twin.register_flight_shots(run_id, subject_ref, db_url=db_url) or [])]
+        from ground_segment.twin import api as twin
+        ids = [str(p) for p in (twin.register_flight_shots(run_id, subject_ref, db_url=db_url) or [])]
     except Exception as e:
         log.warning("flight_shots_not_registered subject=%s run=%s error=%r: launching without them",
                     subject_ref, run_id, e)
-        out["registration_error"] = repr(e)[:200]
-    if not out["prediction_ids"] and "registration_error" not in out:
-        out["registration_error"] = "register_flight_shots returned no ids"
-    return out
+        return {"prediction_ids": [], "registration_error": repr(e)[:200]}
+    if not ids:
+        return {"prediction_ids": [], "registration_error": "register_flight_shots returned no ids"}
+    return {"prediction_ids": ids}

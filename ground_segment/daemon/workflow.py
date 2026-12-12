@@ -99,8 +99,14 @@ class GoPollRow:
 @dataclass
 class StartSweep:
     """Start the live-shear 50-seed sweep in the daemon's thread executor; a later tick reads the result."""
-    subject_ref: str
     kwargs: dict
+
+
+@dataclass
+class RegisterShots:
+    """At GO: register the 'flight' called shots from the sweep run, off the loop thread, before the launch batch."""
+    subject_ref: str              # batch:m:<mission_id>:launch:<n>
+    run_id: str
 
 
 @dataclass
