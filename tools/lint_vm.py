@@ -24,6 +24,30 @@ FORBIDDEN_NODES = (
 FORBIDDEN_OPS = (ast.Is, ast.IsNot)
 FORBIDDEN_AUG = (ast.FloorDiv, ast.Mod, ast.Pow)
 
+# The live telem keys (GET /v1/schema flight_computer_docs.telem_keys and edge_site_autonomy.telem_sensors, v18.3).
+# The twin adds keys of its own (body_mu_m3_s2); a program that reads one passes G1/G2 and dies on the live stand.
+LIVE_FLIGHT_TELEM_KEYS = frozenset("""
+ablator_remaining_t alt_m anchor_grapple_armed anchor_required_above_ms aoa_deg apoapsis_m atm_pressure_pa body_g_ms2
+body_id body_radius_m boulder_hazard chute_max_mass_t chutes_deployed closing_speed_ms cone_angle_deg
+convective_heat_wm2 downrange_m dyn_pressure_pa engine_count escape_vel_ms fairing_attached g_load gravity_ms2
+heat_flux_wm2 isp_eff_s local_g_ms2 mach mars_retro_required mass_t max_accel_ms2 max_q_limit_pa max_rcs_accel_ms2
+max_thrust_kn max_touchdown_speed_ms mean_motion_rad_s min_throttle nozzle_eps orbital_speed_ms pad_error_m
+periapsis_m phase r_m radiative_heat_wm2 range_m rcs_fuel_t rel_vx_ms rel_vy_ms rel_x_m rel_y_m rot_vel_ms
+single_engine_thrust_kn speed_ms stage_fuel_t stage_idx stopping_dist_m t target_alt_m target_orb_vel_ms
+terrain_slope_deg twr_local v_air_ms v_radial_ms v_rel_tangential_ms v_surface_ms v_tangential_ms wind_shear_ms
+""".split())
+LIVE_SITE_TELEM_KEYS = frozenset("""
+tick node_id in_transit solar_flux ticks_to_lighting_change env_temp_k ambient_temp_k bus_temp_k solar_gen_kw
+nuclear_gen_kw base_draw_kw recipe_energy_mult full_duty_draw_kw heat_gen_kw heat_reject_kw battery_kwh
+battery_cap_kwh battery_pct drill_rpm drill_bit_temp_k auger_glaze_mm auger_motor_amps stack_fouling stack_temp_k
+cell_voltage_v lox_ullage_kpa lh2_ullage_kpa lch4_ullage_kpa fuel_lox_t fuel_lh2_t fuel_lch4_t loop_a_kpa loop_b_kpa
+coolant_loop_cmd heater_kw_cmd cryocooler_kw_cmd solar_dust_coat gimbal_az_deg edac_seu_count sel_latched health
+tps_integrity repair_parts_needed_t last_power_ratio last_thermal_ratio flare_active cme_eta_ticks in_conjunction
+has_active_fault anomaly_code fault_stress recipe_streak orbital_debris_t collision_risk_pct public_beacon
+storage_used_t storage_cap_t
+""".split())
+LIVE_SITE_TELEM_PREFIXES = ("inv_", "dep_")
+
 
 def lint_vm_text(src: str, expected_entry: str, filename: str = "<source>") -> list[str]:
     """The portal cookbook linter, unchanged in substance, taking text instead of a path."""
@@ -49,6 +73,33 @@ def lint_vm_text(src: str, expected_entry: str, filename: str = "<source>") -> l
             errs.append(f"Line {node.lineno}: 'from ... import' not permitted; use 'import math'")
         elif isinstance(node, ast.JoinedStr):
             errs.append(f"Line {node.lineno}: f-strings are not in the VM grammar")
+        elif isinstance(node, ast.Tuple):
+            errs.append(f"Line {node.lineno}: tuples are not in the VM grammar (return or unpack a list)")
+    return errs
+
+
+def telem_key_errors(src: str, mode: str) -> list[str]:
+    """telem['k'] and telem.get('k', ...) reads of keys the live server does not send."""
+    try:
+        tree = ast.parse(src)
+    except SyntaxError:
+        return []
+    errs = []
+    for node in ast.walk(tree):
+        key = None
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "telem" \
+                and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+            key = node.slice.value
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "telem" and node.args \
+                and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            key = node.args[0].value
+        if key is None:
+            continue
+        ok = key in LIVE_FLIGHT_TELEM_KEYS if mode == "flight" else (
+            key in LIVE_SITE_TELEM_KEYS or key.startswith(LIVE_SITE_TELEM_PREFIXES))
+        if not ok:
+            errs.append(f"Line {node.lineno}: telem['{key}'] is not a live {mode} telem key")
     return errs
 
 
@@ -125,7 +176,7 @@ def mem_bytes(mem: dict) -> int:
 def g0_check(src: str, mode: str = "flight") -> dict:
     """G0 gate result: {passed, errors, ops_estimate, ops_limit, bytes}."""
     entry = "step" if mode == "flight" else "step_site"
-    errors = lint_vm_text(src, entry)
+    errors = lint_vm_text(src, entry) + telem_key_errors(src, mode)
     ops = 0
     if not any("syntax error" in e for e in errors):
         ops = estimate_ops(src, entry)

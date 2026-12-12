@@ -23,7 +23,7 @@ PARAMS = {
 
 def apsides(telem):
     r = telem["r_m"]
-    mu = telem["body_mu_m3_s2"]
+    mu = telem["local_g_ms2"] * r * r     # the live telem has no mu; local_g_ms2 = mu / r^2
     rb = telem["body_radius_m"]
     vr = telem["v_radial_ms"]
     vt = telem["v_tangential_ms"]
@@ -32,9 +32,9 @@ def apsides(telem):
     disc = 1.0 + 2.0 * energy * h * h / (mu * mu)
     ecc = math.sqrt(disc) if disc > 0.0 else 0.0
     if energy >= 0.0:
-        return 1.0e12, h * h / mu / (1.0 + ecc) - rb, ecc
+        return [1.0e12, h * h / mu / (1.0 + ecc) - rb, ecc]
     a = -mu / (2.0 * energy)
-    return a * (1.0 + ecc) - rb, a * (1.0 - ecc) - rb, ecc
+    return [a * (1.0 + ecc) - rb, a * (1.0 - ecc) - rb, ecc]
 
 
 def step(telem, mem):
@@ -42,7 +42,9 @@ def step(telem, mem):
     if mem.get("seco", False):
         return {"throttle": 0.0, "pitch_deg": 0.0}
 
-    apo, peri, ecc = apsides(telem)
+    aps = apsides(telem)     # [apo, peri, ecc]: the VM has no tuples
+    peri = aps[1]
+    ecc = aps[2]
     if peri >= P["seco_peri_m"] and ecc < P["seco_ecc_max"]:
         mem["seco"] = True
         return {"throttle": 0.0, "pitch_deg": 0.0}
@@ -76,7 +78,7 @@ def step(telem, mem):
         r = telem["r_m"]
         vt = telem["v_tangential_ms"]
         a_t = telem["max_thrust_kn"] * 1000.0 * throttle / (telem["mass_t"] * 1000.0)
-        g_eff = telem["body_mu_m3_s2"] / (r * r) - vt * vt / r
+        g_eff = telem["local_g_ms2"] - vt * vt / r
         hold = math.degrees(math.asin(clamp(g_eff / a_t, -1.0, 1.0))) if a_t > 0.0 else 90.0
         vr_ref = clamp((P["s2_target_alt"] - alt) / 100.0, -50.0, 150.0)
         pitch = clamp(hold + P["s2_vr_gain"] * (vr_ref - vr), P["s2_pitch_min"], P["s2_pitch_max"])
