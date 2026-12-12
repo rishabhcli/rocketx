@@ -9,7 +9,9 @@
 - One agent_calls row per API call (research/14 §1.3), priced per usage.iterations[] entry.
 - R9 before the first call of a task: the rolling-hour hard cap stops non-P0 work; the day totals
   stop the Narrator at $300 and Deals at $400. Canary calls count toward both.
-- agent_calls.cache_miss_reason stays NULL until the cache meter lands (research/10 §6 step 8).
+- agent_calls.cache_miss_reason: the response's diagnostics.cache_miss_reason.type, verbatim (model_changed,
+  system_changed, tools_changed, messages_changed, previous_message_not_found, unavailable); NULL when
+  diagnostics or the reason is null (research/14 §1.1.1). cache_meter.py turns the rows into /status swarm.cache.
 """
 from __future__ import annotations
 
@@ -38,7 +40,7 @@ INSERT INTO agent_calls (call_id, task_id, role, model, served_model, effort, pr
                          refusal_category, cache_miss_reason, canary, fallback_used, in_tok, out_tok, cache_read_tok,
                          cache_write_tok, tool_calls, cost_usd, usage_json, latency_ms, created_ms)
 VALUES (:call_id, :task_id, :role, :model, :served_model, :effort, :prompt_version, :request_id, :stop_reason,
-        :refusal_category, NULL, :canary, :fallback_used, :in_tok, :out_tok, :cache_read_tok,
+        :refusal_category, :cache_miss_reason, :canary, :fallback_used, :in_tok, :out_tok, :cache_read_tok,
         :cache_write_tok, :tool_calls, :cost_usd, :usage_json, :latency_ms, :created_ms)
 """)
 
@@ -233,7 +235,8 @@ class Gateway:
             res.status, res.stop_reason, res.error = "api_error", "api_error", type(e).__name__
             res.calls += 1
             self._record(ctx, served_model=None, request_id=getattr(e, "request_id", None), stop_reason="api_error",
-                         refusal_category=None, cost=pricing.Cost(), usage_json={}, tool_calls=0, latency_ms=latency)
+                         refusal_category=None, cost=pricing.Cost(), usage_json={}, tool_calls=0, latency_ms=latency,
+                         cache_miss_reason=None)
             return None
         latency = int((time.monotonic() - t0) * 1000)
         usage = msg.usage.to_dict(mode="json")
@@ -244,7 +247,7 @@ class Gateway:
         refusal_category = getattr(msg.stop_details, "category", None) if msg.stop_reason == "refusal" else None
         self._record(ctx, served_model=msg.model, request_id=request_id, stop_reason=msg.stop_reason,
                      refusal_category=refusal_category, cost=cost, usage_json=usage, tool_calls=n_tools,
-                     latency_ms=latency)
+                     latency_ms=latency, cache_miss_reason=self.cache_miss_reason(msg))
         res.calls += 1
         res.cost_usd += cost.cost_usd
         res.usage["in"] += cost.in_tok
@@ -256,15 +259,23 @@ class Gateway:
         res.served_model, res.request_id, res.stop_reason = msg.model, request_id, msg.stop_reason
         return msg
 
+    @staticmethod
+    def cache_miss_reason(msg) -> str | None:
+        """diagnostics.cache_miss_reason.type as the API sent it; None when either level is null (research/14 §1.1.1)."""
+        diag = getattr(msg, "diagnostics", None)
+        reason = diag.get("cache_miss_reason") if isinstance(diag, dict) else getattr(diag, "cache_miss_reason", None)
+        kind = reason.get("type") if isinstance(reason, dict) else getattr(reason, "type", None)
+        return str(kind) if kind else None
+
     def _record(self, ctx: dict, *, served_model, request_id, stop_reason, refusal_category, cost: pricing.Cost,
-                usage_json: dict, tool_calls: int, latency_ms: int) -> None:
+                usage_json: dict, tool_calls: int, latency_ms: int, cache_miss_reason: str | None) -> None:
         now = self._clock()
         with self._db.begin() as c:
             c.execute(INSERT_CALL, {
                 "call_id": db.new_id("AC", now), "task_id": ctx["task_id"], "role": ctx["role"],
                 "model": ctx["model"], "served_model": served_model, "effort": ctx["effort"],
                 "prompt_version": ctx["prompt_version"], "request_id": request_id, "stop_reason": stop_reason,
-                "refusal_category": refusal_category, "canary": ctx["canary"],
+                "refusal_category": refusal_category, "cache_miss_reason": cache_miss_reason, "canary": ctx["canary"],
                 "fallback_used": int(cost.fallback_used), "in_tok": cost.in_tok, "out_tok": cost.out_tok,
                 "cache_read_tok": cost.cache_read_tok, "cache_write_tok": cost.cache_write_tok,
                 "tool_calls": tool_calls, "cost_usd": cost.cost_usd, "usage_json": db.dumps_json(usage_json),

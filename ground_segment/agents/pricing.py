@@ -71,16 +71,33 @@ def _entry_models(entries: list[dict], requested_model: str, content: list[dict]
     return out
 
 
-def price_usage(usage: dict, *, response_model: str, requested_model: str,
-                content: list[dict] | None = None) -> Cost:
+def _priced_entries(usage: dict, response_model: str, requested_model: str,
+                    content: list[dict] | None) -> list[tuple[dict, str]]:
     iterations = usage.get("iterations") or []
     if iterations:
         entries = list(iterations)
-        models = _entry_models(entries, requested_model, content)
-    else:
-        entries, models = [usage], [response_model]
+        return list(zip(entries, _entry_models(entries, requested_model, content)))
+    return [(usage, response_model)]
+
+
+def cache_saved_usd(usage: dict, *, response_model: str, requested_model: str,
+                    content: list[dict] | None = None) -> float:
+    """Net dollars the prompt cache saved on one response, against sending every input token uncached:
+    reads x (p_in - p_read) minus the write premium, writes x (p_w - p_in), per priced entry and its model.
+    Negative while a cache is written but not yet read back. Feeds /status swarm.cache saved_usd."""
+    saved = 0.0
+    for e, m in _priced_entries(usage, response_model, requested_model, content):
+        p_in, p_read, p_w5, p_w1h, _ = PRICES.get(m, UNKNOWN_MODEL_RATES)
+        w5, w1h = _writes(e)
+        saved += (_n(e, "cache_read_input_tokens") * (p_in - p_read) - w5 * (p_w5 - p_in)
+                  - w1h * (p_w1h - p_in)) / 1e6
+    return saved
+
+
+def price_usage(usage: dict, *, response_model: str, requested_model: str,
+                content: list[dict] | None = None) -> Cost:
     c = Cost()
-    for e, m in zip(entries, models):
+    for e, m in _priced_entries(usage, response_model, requested_model, content):
         rates = PRICES.get(m)
         if rates is None:
             rates = UNKNOWN_MODEL_RATES
