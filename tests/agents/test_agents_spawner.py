@@ -225,3 +225,19 @@ def test_cadence_keys_follow_the_measured_tick_rate(tmp_path):
     # strat:t3 (124 // 36) and nar:5 (124 // 24). Nothing in between: the estimate does not drift.
     assert {k for k in keys if k.startswith("strat:")} == {"strat:t1", "strat:t3"}
     assert "nar:5" in keys
+
+
+def test_tick_clock_survives_a_paced_backfill_and_stays_latched():
+    from ground_segment.agents.spawner import TickClock
+    clk = TickClock()
+    for s in range(20):  # after a restart ingest backfills old ticks, 2 per poll, for 20 s
+        clk.observe(T0_MS + s * 1000, 1000 + 2 * s)
+    seen = set()
+    for s in range(240):  # then 4 minutes of live 2.5 s ticks
+        clk.observe(T0_MS + 20_000 + s * 1000, 1040 + int(s / 2.5))
+        if s >= 70:
+            seen.add(clk.tick_ms())
+    assert seen == {2500}  # one value once measured: the cadence buckets never move
+    for s in range(240, 600):  # the server slows to 5 s ticks: a real change re-latches
+        clk.observe(T0_MS + 20_000 + s * 1000, 1136 + int((s - 240) / 5))
+    assert clk.tick_ms() == 5000

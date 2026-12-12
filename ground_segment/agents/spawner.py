@@ -32,32 +32,44 @@ class TickClock:
 
     The agents process never holds the Space Race token, so it cannot ask the server. research/14 §3.0 turns
     seconds into ticks (cadence_ticks = strategist_cadence_s x ticks/s); with 2.5 s ticks, 90 ticks would be
-    225 s. Only the moments the tick advances are kept, and only normal steps (1-3 ticks within 10 s) are
-    averaged: a restart's catch-up jump or a paused server would otherwise skew the estimate, move the
-    cadence bucket and spawn extra tasks (seen on Azure). Rounded to 100 ms; 1 tick/s until 60 s of steps.
+    225 s. Seen on Azure: after a restart ingest backfills old ticks a few per second and catches up in jumps,
+    and any estimate that drifts moves the cadence buckets, so each bucket change spawns another task. Hence:
+    - only the moments the tick advances are kept; steps longer than 10 s (pauses) are dropped;
+    - a trimmed mean: steps whose ms per tick is far from the median (backfill, catch-up) are dropped;
+    - 60 s of kept steps before leaving research/14's 1 tick/s;
+    - a latch: the period changes only when a new estimate differs by more than 15% (a real speed change).
     """
     WINDOW_MS = 300_000
     MIN_SPAN_MS = 60_000
-    MAX_STEP_TICKS = 3
     MAX_STEP_MS = 10_000
+    TRIM_LOW, TRIM_HIGH = 0.4, 2.5
+    RELATCH = 0.15
 
     def __init__(self) -> None:
         self._changes: list[tuple[int, int]] = []
+        self._latched: int | None = None
 
     def observe(self, at_ms: int, tick: int) -> None:
         if not self._changes or tick != self._changes[-1][1]:
             self._changes.append((at_ms, tick))
         self._changes = [c for c in self._changes if c[0] >= at_ms - self.WINDOW_MS]
 
+    def _estimate(self) -> float | None:
+        steps = [(m1 - m0, t1 - t0) for (m0, t0), (m1, t1) in zip(self._changes, self._changes[1:])
+                 if t1 > t0 and m1 - m0 <= self.MAX_STEP_MS]
+        if not steps:
+            return None
+        ratios = sorted(dm / dt for dm, dt in steps)
+        med = ratios[len(ratios) // 2]
+        kept = [(dm, dt) for dm, dt in steps if self.TRIM_LOW * med <= dm / dt <= self.TRIM_HIGH * med]
+        span = sum(dm for dm, _ in kept)
+        return span / sum(dt for _, dt in kept) if span >= self.MIN_SPAN_MS else None
+
     def tick_ms(self) -> int:
-        span_ms = ticks = 0
-        for (m0, t0), (m1, t1) in zip(self._changes, self._changes[1:]):
-            if 1 <= t1 - t0 <= self.MAX_STEP_TICKS and m1 - m0 <= self.MAX_STEP_MS:
-                span_ms += m1 - m0
-                ticks += t1 - t0
-        if span_ms < self.MIN_SPAN_MS:
-            return DEFAULT_TICK_MS
-        return max(100, int(round(span_ms / ticks / 100.0)) * 100)
+        est = self._estimate()
+        if est is not None and (self._latched is None or abs(est - self._latched) > self.RELATCH * self._latched):
+            self._latched = max(100, int(round(est / 100.0)) * 100)
+        return self._latched or DEFAULT_TICK_MS
 
     def ticks_for_seconds(self, seconds: float) -> int:
         return max(1, int(round(seconds * 1000.0 / self.tick_ms())))
