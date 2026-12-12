@@ -62,6 +62,9 @@ def day_spend_usd(conn: Connection, at_ms: int) -> float:
 
 
 class Spawner:
+    def __init__(self) -> None:
+        self._warned: set[str] = set()  # log a missing prompt once per card, not every second
+
     def request(self, conn: Connection, prompt_id: str, dedupe_key: str, inputs: dict,
                 priority: int | None = None, deadline_tick: int | None = None, *, tick: int,
                 parent_task_id: str | None = None, mission_id: str | None = None, fix_round: int = 1,
@@ -77,7 +80,9 @@ class Spawner:
         card = cards.card(prompt_id)
         prompt = active_prompt(conn, prompt_id)
         if prompt is None:
-            _log("no_active_prompt", prompt_id=prompt_id, dedupe_key=dedupe_key)
+            if prompt_id not in self._warned:
+                self._warned.add(prompt_id)
+                _log("no_active_prompt", prompt_id=prompt_id, dedupe_key=dedupe_key)
             return None
         task_id = db.new_id("AT", t_ms)
         res = conn.execute(INSERT_TASK, {
@@ -122,6 +127,13 @@ class Spawner:
             SET status = 'failed', finished_ms = :now_ms
             WHERE status = 'leased' AND lease_expires_ms < :now_ms AND attempts >= 3"""), {"now_ms": t}).rowcount
         return requeued, failed
+
+    def expire_stale(self, conn: Connection, *, tick: int, at_ms: int | None = None) -> int:
+        """Queued tasks past their deadline are never leased (research/13 §3.2); mark them expired."""
+        return conn.execute(text("""
+            UPDATE agent_tasks SET status = 'expired', finished_ms = :now_ms
+            WHERE status = 'queued' AND deadline_tick IS NOT NULL AND deadline_tick < :tick"""),
+            {"now_ms": db.now_ms() if at_ms is None else at_ms, "tick": tick}).rowcount
 
     # ---- the rule table (research/14 §3.0), polled once a second -------------------------------
 
