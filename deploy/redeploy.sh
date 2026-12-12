@@ -29,7 +29,20 @@ IMAGE="$ACR.azurecr.io/gs:$TAG"
 step "wheels from $WHEELS_DIR"
 rsync -a "$WHEELS_DIR/" ./wheels/
 step "build $IMAGE (linux/amd64)"
-docker build --platform linux/amd64 -t "$IMAGE" .
+docker build --platform linux/amd64 -t "$IMAGE-base" .
+# The twin library looks spaceports up in simulator-specs/catalog.json under /app (ground_segment/twin/api.py
+# CATALOG_CANDIDATES). That folder is gitignored and .dockerignored, so without this layer G1/G2, the CAL-n replay
+# and the agents' twin_run all fail on Azure with "no catalog found". GET /v1/catalog is public: no token.
+step "catalog layer: /v1/catalog -> /app/simulator-specs/catalog.json"
+CAT_CTX="$(mktemp -d)"
+curl -fsS -m 60 "${SPACERACE_API_URL:-https://space-race.durableintel.com}/v1/catalog" -o "$CAT_CTX/catalog.json"
+python3 -c 'import json, sys
+ports = [p["id"] for p in json.load(open(sys.argv[1]))["earth_spaceports"]]
+assert "earth_esrange" in ports, ports
+print(f"  {len(ports)} earth_spaceports")' "$CAT_CTX/catalog.json"
+printf 'FROM %s\nCOPY catalog.json /app/simulator-specs/catalog.json\n' "$IMAGE-base" > "$CAT_CTX/Dockerfile"
+docker build -q --platform linux/amd64 -t "$IMAGE" "$CAT_CTX" >/dev/null
+rm -rf "$CAT_CTX"
 step "push"
 az acr login -n "$ACR" >/dev/null
 docker push -q "$IMAGE"

@@ -40,3 +40,12 @@ def test_exec_wrapper_gives_a_tty_and_the_app_path():
     ex = (ROOT / "deploy" / "exec.sh").read_text()
     assert "env PYTHONPATH=/app" in ex and "script -q" in ex
     assert 'exec.sh" python -m tools.prompt_release --sync-from-repo --activate-pinned' in REDEPLOY
+
+
+def test_image_carries_the_catalog_the_twin_reads():
+    # simulator-specs/ is gitignored and .dockerignored, but ground_segment/twin/api.py looks spaceports up in
+    # simulator-specs/catalog.json (cwd /app); without it G1/G2, the CAL-n replay and twin_run all fail on Azure
+    from ground_segment.twin.api import CATALOG_CANDIDATES
+    assert f"/app/{CATALOG_CANDIDATES[0]}" in REDEPLOY
+    assert "/v1/catalog" in REDEPLOY and "earth_spaceports" in REDEPLOY  # fetched, and checked before the push
+    assert REDEPLOY.index("/v1/catalog") < REDEPLOY.index("docker push")
