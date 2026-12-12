@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
 from ground_segment.common.db import now_ms
+from ground_segment.daemon import stands   # read-only: the pass rule for stand results (S1)
 from ground_segment.pricer import economy as econ   # S4 owns the money numbers (docs/demo-panels.md)
 
 router = APIRouter()
@@ -337,3 +338,49 @@ def economy(engine: Engine = Depends(get_engine)) -> dict:
     """S4's live money and resources ledger (docs/demo-panels.md), read-only."""
     with engine.connect() as c:
         return econ.economy(c)
+
+
+# ---- /ops: S1's stands, approvals and qualify_program missions, read-only (Catherine CP4 note) ----------
+
+def _stand_view(r) -> dict:
+    req = _json(r.request_json, {})
+    body = req.get("body") if isinstance(req.get("body"), dict) else {}
+    resp = _json(r.response_json, {})
+    res = resp.get("result") if isinstance(resp.get("result"), dict) else resp
+    health = res.get("min_health")
+    return {"stand_run_id": r.stand_run_id, "kind": r.kind, "mission_id": r.mission_id,
+            "label": req.get("label"), "scenario": body.get("scenario"), "status": r.status,
+            "http_status": r.http_status, "cost_usd": float(r.cost_usd or 0.0),
+            "outcome": res.get("outcome"), "min_health": float(health) if isinstance(health, (int, float)) else None,
+            # the daemon's own pass rule, so this panel never disagrees with qualification
+            "passed": stands.outcome_passed(r.kind, {"status": r.status, "http_status": r.http_status,
+                                                     "response_json": r.response_json}),
+            # [CONFIRM] for Catherine: False on a finished run means outcome_passed() looked in the wrong place
+            "fields_recognised": None if r.status != "done" else "outcome" in res,
+            "response_keys": sorted(res) if r.status == "done" else [],
+            "created_tick": int(r.created_tick)}
+
+
+def ops_view(c) -> dict:
+    runs = [_stand_view(r) for r in _rows(c, "SELECT * FROM stand_runs ORDER BY created_ms DESC LIMIT :n",
+                                          n=LIST_LIMIT)]
+    spend = c.execute(text("SELECT coalesce(sum(cost_usd), 0) FROM stand_runs")).scalar_one()
+    approvals = [{"approval_id": r.approval_id, "rule_id": r.rule_id, "intent_ref": r.intent_ref, "summary": r.summary,
+                  "deadline_tick": int(r.deadline_tick),
+                  "command": f"python -m tools.admin approvals approve {r.approval_id}"}
+                 for r in _rows(c, "SELECT * FROM approvals WHERE status = 'pending' ORDER BY deadline_tick")]
+    qualify = []
+    for m in _rows(c, "SELECT mission_id, subject_ref, state, state_since_tick FROM missions "
+                      "WHERE workflow = 'qualify_program' AND canary = 0 ORDER BY created_ms DESC LIMIT :n", n=LIST_LIMIT):
+        ev = c.execute(text("SELECT evidence_ref FROM mission_events WHERE mission_id = :m "
+                            "ORDER BY event_seq DESC LIMIT 1"), {"m": m.mission_id}).scalar()
+        qualify.append({"mission_id": m.mission_id, "program": m.subject_ref, "state": m.state,
+                        "since_tick": int(m.state_since_tick), "evidence_ref": ev})
+    return {"stands": runs, "stand_spend_usd": float(spend), "approvals": approvals, "qualify": qualify}
+
+
+@router.get("/ops")
+def ops(engine: Engine = Depends(get_engine)) -> dict:
+    """Test stands, pending approvals and qualification missions. Reads S1's tables; writes nothing."""
+    with engine.connect() as c:
+        return ops_view(c)

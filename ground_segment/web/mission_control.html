@@ -57,6 +57,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 <section><h2>Swarm + canaries</h2><div id="swarm"></div></section>
 <section><h2>Policy</h2><div id="policy"></div></section>
 <section><h2>GO / NO-GO</h2><div id="gopoll"></div></section>
+<section class="wide"><h2>Test stands + approvals</h2><div id="ops"></div></section>
 <section class="wide"><h2>Called Shots</h2><div id="shots"></div></section>
 <section><h2>Recovery</h2><div id="chaos"></div></section>
 <section><h2>Narrator</h2><div id="narr"></div></section>
@@ -214,6 +215,40 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
   };
   pollEconomy();
   setInterval(pollEconomy, 1000);
+}
+{
+  // /ops: S1's stand runs, pending approvals and qualification missions (read-only)
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+  const pill = (t, cls) => '<span class="pill ' + cls + '">' + esc(t) + '</span>';
+  const row = (k, v) => '<div class="row"><span>' + k + '</span><span>' + v + '</span></div>';
+  const money = v => v == null ? '–' : '$' + Math.round(v).toLocaleString('en-US');
+  const render = o => {
+    const verdict = s => s.passed === true ? pill('pass', 'ok') : s.passed === false ? pill('fail', 'bad')
+      : pill(s.status, s.status === 'submitted' ? 'warn' : 'bad');
+    const stands = o.stands.map(s => row('<b>' + esc(s.stand_run_id) + '</b> ' + esc(s.scenario || s.label || s.kind) +
+        ' <span class="sub">' + esc(s.mission_id) + ' @' + esc(s.created_tick) + '</span>',
+      (s.outcome ? esc(s.outcome) + ' ' : '') + (s.min_health == null ? '' : 'health ' + s.min_health.toFixed(2) + ' ') +
+      money(s.cost_usd) + ' ' + verdict(s) +
+      (s.fields_recognised === false ? ' ' + pill('unknown fields: ' + s.response_keys.join(', '), 'bad') : ''))).join('');
+    const qual = o.qualify.map(q => row('<b>' + esc(q.mission_id) + '</b> <span class="sub">' + esc(q.program).slice(0, 24) + '…</span>',
+      pill(q.state, q.state === 'RELEASED' ? 'ok' : q.state === 'REJECTED' ? 'bad' : 'warn') +
+      (q.evidence_ref ? ' <span class="sub">' + esc(q.evidence_ref) + '</span>' : ''))).join('');
+    const appr = o.approvals.map(a => row('<b>' + esc(a.approval_id) + '</b> ' + esc(a.summary) + ' <span class="sub">by tick ' + esc(a.deadline_tick) + '</span>',
+      '<code>' + esc(a.command) + '</code>')).join('');
+    document.getElementById('ops').innerHTML =
+      row('stand spend (total)', money(o.stand_spend_usd)) +
+      (qual || '<div class="sub">No qualification missions yet.</div>') +
+      (stands || '<div class="sub">No test-stand runs yet.</div>') +
+      (appr ? '<h2>Waiting for a human</h2>' + appr : '');
+  };
+  const pollOps = async () => {
+    try {
+      const r = await fetch('ops', {cache: 'no-store'});
+      if (r.ok) render(await r.json());
+    } catch (e) {}
+  };
+  pollOps();
+  setInterval(pollOps, 2000);
 }
 </script>
 </body>
