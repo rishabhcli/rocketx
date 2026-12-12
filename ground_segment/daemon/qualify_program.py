@@ -98,6 +98,10 @@ def _stand_steps(mid: str, program: dict, world: dict, params: dict, tick: int) 
                     return _hold("stand:503", f"{label}: two 503s, a human must look", f"mission:{mid}", params)
                 if tick < last["created_tick"] + RESUBMIT_503_AFTER:
                     return []
+            if last.get("http_status") not in (None, 429, 503):
+                # 401, 404, 409, ...: nothing ran, but the same request would get the same answer every tick
+                return _hold("stand:http", f"{label}: stand answered HTTP {last['http_status']}, a human must look",
+                             f"mission:{mid}", params)
         if last and last["status"] == "transport_unknown":
             if sum(1 for r in rows if r["status"] == "transport_unknown") >= 2:
                 return _hold("stand:transport", f"{label}: second unknown result, a human must look",

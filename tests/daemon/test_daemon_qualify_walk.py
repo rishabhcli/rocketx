@@ -384,3 +384,53 @@ def test_canary_programs_never_start_a_workflow(engine):
     assert w.q("SELECT mission_id, subject_ref FROM missions") == [("QP-1", "program:sha256:real")]
     assert w.q("SELECT count(*) FROM stand_runs") == [(0,)]
 
+
+def test_unexpected_stand_status_holds_instead_of_resubmitting(engine):
+    w = World(engine, stand=lambda req, body: httpx.Response(401, json={"error": "unauthorized"}))
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(15)
+    assert len(w.calls) == 1 and w.state() == "REVIEW_OK"
+    assert ("stand:http",) in w.q("SELECT rule_id FROM policy_blocks")
+
+
+def test_ambiguous_result_is_never_blindly_resubmitted(engine):
+    def reset(req, body):
+        raise httpx.ConnectError("connection reset by peer")
+
+    w = World(engine, stand=reset)
+    w.program("sha256:asc")
+    to_sweep_ok(w)
+    w.qual("sha256:asc", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once(9)
+    assert len(w.calls) == 1                               # nothing more inside the 10-tick wait (research/13 5.1)
+    w.tick_once(30)
+    assert len(w.calls) == 2                               # one resubmit as a NEW row, then a person must look
+    assert w.q("SELECT stand_run_id, status FROM stand_runs ORDER BY created_ms, stand_run_id") == [
+        ("SR-1", "transport_unknown"), ("SR-2", "transport_unknown")]
+    assert ("stand:transport",) in w.q("SELECT rule_id FROM policy_blocks")
+
+
+def test_r8_counts_stand_runs_requested_earlier_in_the_same_tick(engine):
+    w = World(engine)
+    with engine.begin() as c:
+        c.execute(text("INSERT INTO stand_runs (stand_run_id, kind, program_hash, mission_id, request_json, status, "
+                       "cost_usd, created_tick, created_ms, updated_ms) VALUES ('SR-0', 'flight', 'h', 'QP-0', '{}', "
+                       "'done', 37000, 1, :t, :t)"), {"t": db.now_ms()})
+    for h in ("sha256:a", "sha256:b"):
+        w.program(h)
+    w.tick_once()
+    for h in ("sha256:a", "sha256:b"):
+        w.qual(h, "G0")
+        w.qual(h, "G1")
+        w.sweep(h, 4.0)
+    w.tick_once(3)
+    w.qual("sha256:a", "G2R")   # the pipeline mirrors the approving review
+    w.qual("sha256:b", "G2R")   # the pipeline mirrors the approving review
+    w.tick_once()
+    assert w.state("QP-1") == w.state("QP-2") == "REVIEW_OK"
+    w.pipeline_on = False
+    w.tick_once()                                          # both ask for a $2,000 nominal run in the same tick
+    assert len(w.calls) == 1                               # 37k + 2k fits under 40k; the second 2k would not
+    assert w.q("SELECT rule_id, intent_ref FROM policy_blocks") == [("R8", "mission:QP-2:stand:nominal")]

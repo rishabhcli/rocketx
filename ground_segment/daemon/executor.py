@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
-from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_inputs, qualify_program
+from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_inputs, qualify_program, stands
 from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, Note, SqlWorkflows,
                                             StandRequest, batch_view, params_of)
 
@@ -164,7 +164,13 @@ class Executor:
             steps = reducer(m, params, world, batches, signals)
             report.append({"mission_id": m["mission_id"], "state": m["state"],
                            "steps": [type(s).__name__ for s in steps]})
+            n = len(self.stand_requests)
             self.apply(conn, m, params, world, steps, tick, fencing_token)
+            for r in self.stand_requests[n:]:      # R4 and R8 see the stand runs requested earlier this tick
+                fee = stands.FEE_USD[r["kind"]]
+                base["stand_spend_last_hour_usd"] = base.get("stand_spend_last_hour_usd", 0.0) + fee
+                if "cash_usd" in base:
+                    base["cash_usd"] -= fee
         return report
 
     def apply(self, conn: Connection, m: dict, params: dict, world: dict, steps: list, tick: int, fencing: int) -> None:
