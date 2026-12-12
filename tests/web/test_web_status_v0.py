@@ -123,3 +123,10 @@ def test_mission_control_page_is_served(client):
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
     assert "Mission Control" in r.text and "fetch('status'" in r.text
     assert not SECRET.search(r.text)
+
+
+def test_economy_route_is_served_without_secrets(client, engine):
+    _packets(engine, 3, 120, 1907, age_ms=800)
+    r = client.get("/economy")
+    assert r.status_code == 200 and isinstance(r.json(), dict)
+    assert not SECRET.search(r.text)

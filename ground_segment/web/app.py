@@ -15,6 +15,7 @@ from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
 from ground_segment.common.db import now_ms
+from ground_segment.pricer import economy as econ   # S4 owns the money numbers (docs/demo-panels.md)
 
 router = APIRouter()
 MISSION_CONTROL_HTML = pathlib.Path(__file__).with_name("mission_control.html")
@@ -23,7 +24,6 @@ HEALTHY_MAX_PACKET_AGE_S = 10.0   # healthy = last_packet_age_s < 10 and the lea
 LEASE_NAME = "daemon"
 CANARY_TYPES_TOTAL = 8            # C1-C8 (research/14 section 7)
 LIST_LIMIT = 20
-NEV_SERIES_POINTS = 240
 TERMINAL_STATES = {                # research/13 section 6
     "qualify_program": {"RELEASED", "REJECTED", "PARKED"},
     "launch_mission": {"COMPLETE", "OPERATING", "FAILED"},
@@ -99,21 +99,6 @@ def _policy(c) -> dict:
 
 def _tier(c) -> dict:
     return {"tier2_unlocked": bool(db.policy_param(c, "tier2_unlocked")), "unlock_reason": None}
-
-
-def _nev_and_revenue(c) -> tuple[dict, dict]:
-    series = _rows(c, "SELECT tick, nev_usd FROM nev_samples ORDER BY tick DESC LIMIT :n", n=NEV_SERIES_POINTS)
-    last = c.execute(text("SELECT * FROM nev_samples ORDER BY tick DESC LIMIT 1")).first()
-    if last is None:
-        return ({"nev_usd": 0.0, "cash_usd": 0.0, "debt_usd": 0.0, "series": []},
-                {"per_tick_by_lane": {}, "compute_cum_usd": 0.0, "power_cum_usd": 0.0})
-    lanes = {k: float(v) for k, v in _json(last.lane_breakdown_json, {}).items()
-             if isinstance(v, (int, float)) and not isinstance(v, bool)}
-    nev = {"nev_usd": float(last.nev_usd), "cash_usd": float(last.cash_usd), "debt_usd": float(last.debt_usd),
-           "series": [[int(r.tick), float(r.nev_usd)] for r in reversed(series)]}
-    revenue = {"per_tick_by_lane": lanes, "compute_cum_usd": float(last.compute_revenue_cum_usd or 0.0),
-               "power_cum_usd": float(last.power_revenue_cum_usd or 0.0)}
-    return nev, revenue
 
 
 def _fleet(c) -> list[dict]:
@@ -302,11 +287,10 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
         cur = _cursor(c, now)
         lease = _lease(c, now)
         missions = _missions(c)
-        nev, revenue = _nev_and_revenue(c)
         body = {
             **cur,
             "active_workflows": sum(_is_open(m) for m in missions),
-            "tier": _tier(c), "nev": nev, "revenue": revenue, "fleet": _fleet(c),
+            "tier": _tier(c), "nev": econ.status_nev(c), "revenue": econ.status_revenue(c), "fleet": _fleet(c),
             "missions": missions, "qualification": _qualification(c), "calibration": _calibration(c),
             "swarm": _swarm(c, now), "canaries": _canaries(c), "policy": _policy(c), "lessons": _lessons(c, now),
             "narrator": _narrator(c), "prompts": _prompts(c), "lease": lease, "called_shots": _called_shots(c),
@@ -323,3 +307,10 @@ def status(engine: Engine = Depends(get_engine)) -> dict:
 def mission_control() -> HTMLResponse:
     """Mission Control (research/07): a static page that polls /status every 2 s."""
     return HTMLResponse(MISSION_CONTROL_HTML.read_text(), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/economy")
+def economy(engine: Engine = Depends(get_engine)) -> dict:
+    """S4's live money and resources ledger (docs/demo-panels.md), read-only."""
+    with engine.connect() as c:
+        return econ.economy(c)

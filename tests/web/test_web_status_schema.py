@@ -57,8 +57,8 @@ def test_empty_db_matches_contract(client):
 
 ROWS = [
     ("INSERT INTO stream_packets VALUES (3, 120, 1907, 'tick', '{}', :now, 'ws')", {}),
-    ("INSERT INTO nev_samples VALUES (1906, 4100000, 3200000, 0, 900000, 1200, 0, '{\"b_compute\": 813.0, \"note\": \"x\"}')", {}),
-    ("INSERT INTO nev_samples VALUES (1907, 4101000, 3201000, 0, 900000, 2013, 0, '{\"b_compute\": 813.0}')", {}),
+    ("INSERT INTO nev_samples VALUES (1906, 4100000, 3200000, 0, 900000, 1200, 0, '{\"b_compute\": 1200.0}')", {}),
+    ("INSERT INTO nev_samples VALUES (1907, 4101000, 3201000, 0, 900000, 2013, 0, '{\"b_compute\": 2013.0}')", {}),
     ("INSERT INTO missions (mission_id, workflow, subject_ref, state, state_since_tick, params_json, created_ms, updated_ms) "
      "VALUES ('LM-001', 'launch_mission', 'asm_starter_lifter_1', 'LAUNCHED', 1900, '{}', :now, :now)", {}),
     ("INSERT INTO mission_events VALUES ('LM-001', 1, 1900, 'FUELED', 'LAUNCHED', 'receipt', 'receipt:3:118', NULL, '{}', :now)", {}),

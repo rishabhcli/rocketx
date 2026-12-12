@@ -30,6 +30,10 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 .bar b{position:absolute;top:-3px;width:4px;height:16px;border-radius:2px;background:#fff}
 .empty{color:var(--soft);font-size:14px}
 #err{display:none}
+.stale{opacity:.45}
+.spark{width:100%;height:70px;display:block;margin-top:6px}
+.delta{font-size:15px;font-weight:600}.up{color:#8ff0bf}.down{color:#ffb0aa}
+.money-amber{color:#ffd98a}.money-red{color:#ffb0aa}
 </style>
 </head>
 <body>
@@ -45,6 +49,9 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 <span id="err" class="pill bad">status unreachable</span>
 </header>
 <main>
+<section id="p-nev"><h2>NEV</h2><div id="nevp"></div></section>
+<section id="p-cash"><h2>Cash position</h2><div id="cash"></div></section>
+<section id="p-rev"><h2>Revenue</h2><div id="rev"></div></section>
 <section class="wide"><h2>Missions</h2><div id="missions"></div></section>
 <section><h2>Qualification + calibration</h2><div id="qual"></div></section>
 <section><h2>Swarm + canaries</h2><div id="swarm"></div></section>
@@ -56,6 +63,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
 </main>
 <script>
 {
+  let lastTick = null;
   const STEPS = {
     launch_mission: ['PLANNED','BUILT','FUELED','UPLOADED','PROGRAM_BOUND','AWAITING_WEATHER','LAUNCHED','IN_TRANSIT','ARRIVED','DEPLOYED','OPERATING'],
     qualify_program: ['DRAFT','LINT_OK','TWIN_OK','SWEEP_OK','REVIEW_OK','HITL_OK','CALIBRATION_PENDING','RELEASED']
@@ -79,6 +87,7 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
   };
 
   const render = s => {
+    lastTick = s.last_tick;
     $('health').textContent = s.healthy ? 'healthy' : 'not healthy';
     $('health').className = 'pill ' + (s.healthy ? 'ok' : 'bad');
     $('tick').textContent = s.last_tick;
@@ -163,6 +172,48 @@ h2{font-size:15px;margin:0 0 10px;color:#fff}
   };
   poll();
   setInterval(poll, 2000);
+
+  const spark = (pts, cls) => {
+    if (pts.length < 2) return '';
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const X = x => ((x - x0) / ((x1 - x0) || 1) * 300).toFixed(1), Y = y => (66 - (y - y0) / ((y1 - y0) || 1) * 62).toFixed(1);
+    return '<polyline fill="none" stroke="' + cls + '" stroke-width="2" points="' + pts.map(p => X(p[0]) + ',' + Y(p[1])).join(' ') + '"/>';
+  };
+  const renderEconomy = e => {
+    const m = e.money, stale = lastTick != null && e.tick != null && lastTick - e.tick > 10;
+    for (const id of ['p-nev', 'p-cash', 'p-rev']) $(id).classList.toggle('stale', stale || e.tick == null);
+    const ch = m.nev_change_usd;
+    set('nevp', e.tick == null ? empty('No NEV samples yet.') :
+      '<div class="big">' + money(m.nev_usd) + '</div>' +
+      (ch != null ? '<div class="delta ' + (ch >= 0 ? 'up' : 'down') + '">' + (ch >= 0 ? '+' : '−') + money(Math.abs(ch)) +
+        (m.nev_change_pct != null ? ' (' + m.nev_change_pct.toFixed(1) + '%)' : '') + ' since start</div>' : '') +
+      '<svg class="spark" viewBox="0 0 300 70" preserveAspectRatio="none" role="img" aria-label="NEV and cash over time">' +
+      spark(e.series.nev, '#4c7dff') + spark(e.series.cash, '#a9aecb') + '</svg>' +
+      '<div class="sub">blue NEV · grey cash · as of tick ' + esc(e.tick) + '</div>');
+    const free = m.free_cash_usd, run = m.runway_ticks_to_reserve;
+    const fcls = free < 0 ? 'money-red' : '', rcls = run != null && run < 600 ? 'money-amber' : '';
+    set('cash', e.tick == null ? empty('No cash data yet.') :
+      row('cash', money(m.cash_usd)) + row('debt', money(m.debt_usd)) + row('reserve floor', money(m.reserve_floor_usd)) +
+      row('committed to missions', money(m.committed_missions_usd)) +
+      row('escrow (orders + RFP bonds)', money(m.escrow_orders_usd + m.escrow_rfp_bonds_usd)) +
+      row('<b>free cash</b>', '<b class="' + fcls + '">' + (free < 0 ? '−' : '') + money(Math.abs(free)) + '</b>') +
+      row('net burn / tick', m.net_burn_per_tick_usd == null ? '–' : money(m.net_burn_per_tick_usd)) +
+      row('runway to reserve', '<span class="' + rcls + '">' + (run == null ? '–' : run + ' ticks') + '</span>'));
+    const lanes = Object.entries(e.revenue.per_tick_by_lane), avg = e.revenue.avg_30_ticks_by_lane;
+    set('rev', '<div class="big">' + money(e.revenue.cum_usd) + '</div><div class="sub">cumulative revenue</div>' +
+      (lanes.length ? lanes.map(([k, v]) => row(esc(k), money(v) + '/tick <span class="sub">30-tick avg ' + money(avg[k] || 0) + '</span>')).join('')
+        : empty('No revenue yet. It starts when the first satellite is operating.')) +
+      row('LLM spend (real $)', money(e.real_usd.llm_last_hour_usd) + ' last hour / ' + money(e.real_usd.llm_total_usd)));
+  };
+  const pollEconomy = async () => {
+    try {
+      const r = await fetch('economy', {cache: 'no-store'});
+      if (r.ok) renderEconomy(await r.json());
+    } catch (e) {}
+  };
+  pollEconomy();
+  setInterval(pollEconomy, 1000);
 }
 </script>
 </body>
