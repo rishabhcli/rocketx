@@ -71,6 +71,23 @@ class TwinRunStore:
                  "params": dumps_json(params), "env": dumps_json(envelope), "ref": f"human:{n}", "ms": now_ms()})
         return f"human:{n}"
 
+    def insert_patch_program(self, *, program_hash: str, mode: str, phase: str, name: str, source_text: str,
+                             params: dict, envelope: dict, parent_hash: str, patch_ref: str) -> bool:
+        """A program built from a router-written patch or site patch (status 'draft', patch_ref = the patch id).
+        False, and nothing written, if this patch already has its program or the hash already exists."""
+        with self.engine.begin() as c:
+            if c.execute(text("SELECT 1 FROM programs WHERE program_hash = :h OR patch_ref = :ref"),
+                         {"h": program_hash, "ref": patch_ref}).first():
+                return False
+            c.execute(text(
+                "INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json, "
+                "parent_hash, patch_ref, status, created_ms) VALUES (:h, :mode, :phase, :name, :src, :params, :env, "
+                ":parent, :ref, 'draft', :ms)"),
+                {"h": program_hash, "mode": mode, "phase": phase, "name": name, "src": source_text,
+                 "params": dumps_json(params), "env": dumps_json(envelope), "parent": parent_hash, "ref": patch_ref,
+                 "ms": now_ms()})
+        return True
+
     def set_program_status(self, program_hash: str, status: str) -> None:
         with self.engine.begin() as c:
             c.execute(text("UPDATE programs SET status = :s WHERE program_hash = :h"), {"s": status, "h": program_hash})

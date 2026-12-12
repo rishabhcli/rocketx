@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
+import re
 import sys
+import time
 
 from tools.lint_vm import g0_check
 
@@ -23,7 +26,7 @@ from .calibrate import (CalibrationError, calibrate_stand_run, lock_approved, re
                         stand_seed)
 from .flight_twin import FlightConfig
 from .ledger import register_hitl_shots
-from .params import program_hash, read_params, render_source
+from .params import ParamError, program_hash, read_params, render_source, validate_params
 from .store import TwinRunStore, engine_for
 from .sweep import run_seeds
 
@@ -51,30 +54,51 @@ def submit(*, mode: str, phase: str, name: str, source_text: str, envelope: dict
                                        params=params, envelope=envelope)
 
     out = {"program_hash": h, "patch_ref": n_ref, "gates": []}
+    passed = _run_gates(store, out, mode=mode, source=source, params=params, envelope=envelope, db_url=db_url,
+                        wind_shear_ms=wind_shear_ms, base_source=source_text)
+    return _finish(store, h, out, "draft" if passed else "rejected")
+
+
+def _run_gates(store: TwinRunStore, out: dict, *, mode: str, source: str, params: dict, envelope: dict,
+               db_url: str | None, wind_shear_ms: float | None, base_source: str, have: dict | None = None) -> bool:
+    """G0 -> G1 -> G2 for out["program_hash"], stopping at the first failure; True when all three pass.
+    have = {gate: (passed, run_ref)} of rows already written (a pass resuming after a crash): those gates are
+    not run again. Appends to out["gates"]; out["called_shots"] when G2 passes."""
+    h, have = out["program_hash"], have or {}
 
     def record(gate, passed, run_ref, metrics):
         q = store.insert_qual(program_hash=h, gate=gate, mode=mode, passed=passed, run_ref=run_ref, metrics=metrics)
         out["gates"].append({"gate": gate, "passed": passed, "qual_id": q, "run_ref": run_ref})
         return passed
 
-    g0 = g0_check(source, mode)
-    if not record("G0", g0["passed"], None, g0):
-        return _finish(store, h, out, "rejected")
+    if "G0" in have:
+        passed0 = bool(have["G0"][0])
+    else:
+        g0 = g0_check(source, mode)
+        passed0 = record("G0", g0["passed"], None, g0)
+    if not passed0:
+        return False
 
     if mode == "site":
         # site mode before the site twin exists: the official template passes G1/G2 by basis; G3 stands are the gate
-        record("G1", True, None, {"basis": "official_template"})
-        record("G2", True, None, {"basis": "official_template"})
-        return _finish(store, h, out, "draft")
+        for gate in ("G1", "G2"):
+            if gate not in have:
+                record(gate, True, None, {"basis": "official_template"})
+        return True
 
     common = dict(destination_node=envelope["destination_node"], spaceport_id=envelope["spaceport_id"],
                   launch_azimuth_deg=float(envelope["launch_azimuth_deg"]),
                   payload_mass_t=float(envelope["payload_mass_t_max"]), wind_shear_ms=wind_shear_ms,
-                  db_url=db_url, base_source=source_text, requested_by_task=None)
-    g1_run = api.run_flight(h, params, seeds=[0], **common)
-    g1 = api.summary(g1_run, db_url)
-    if not record("G1", g1["passed"], g1_run, {"summary": g1["summary"], "seed0": g1["seeds"][0]}):
-        return _finish(store, h, out, "rejected")
+                  db_url=db_url, base_source=base_source, requested_by_task=None)
+    if "G1" in have:
+        g1_run = have["G1"][1]
+        g1, passed1 = api.summary(g1_run, db_url), bool(have["G1"][0])
+    else:
+        g1_run = api.run_flight(h, params, seeds=[0], **common)
+        g1 = api.summary(g1_run, db_url)
+        passed1 = record("G1", g1["passed"], g1_run, {"summary": g1["summary"], "seed0": g1["seeds"][0]})
+    if not passed1:
+        return False
 
     g2_run = api.run_flight(h, params, seeds=G2_SEEDS, **common)
     g2 = api.summary(g2_run, db_url)
@@ -83,7 +107,7 @@ def submit(*, mode: str, phase: str, name: str, source_text: str, envelope: dict
     if g2["passed"]:
         # Called Shots before any G3 stand call (research/13 §10.4); never blocks qualification
         out["called_shots"] = register_hitl_shots(h, g1, g1_run, g2, g2_run, db_url)
-    return _finish(store, h, out, "draft" if g2["passed"] else "rejected")
+    return g2["passed"]
 
 
 def _finish(store: TwinRunStore, h: str, out: dict, status: str) -> dict:
@@ -283,11 +307,140 @@ def sync_program_status(db_url: str | None = None) -> int:
     return n
 
 
+# ---------------------------------------------------------------------------
+# Programs from router-written patches and site patches (research/13 §7.1 DRAFT; research/10 §4 item 1)
+# ---------------------------------------------------------------------------
+SITE_PARAM_KEYS = ("duty_max", "t_bus_target_k", "t_bus_shed_k", "t_bus_heater_k", "battery_min_frac", "heater_kw",
+                   "cryo_ullage_kpa", "evade_risk_pct", "duty_step")          # research/14 §3.4, research/05 §9
+_SITE_PARAMS_BLOCK = re.compile(r"^SITE_PARAMS = \{.*?^\}\n", re.S | re.M)
+PATCH_RETRY_S = 60.0
+_patch_retry_at: dict[str, float] = {}    # patch id or program hash -> monotonic time of its next attempt
+
+
+def render_site_source(params: dict, base_source: str) -> str:
+    """The base site program with only its SITE_PARAMS block replaced (SitePatch change_kind 'params')."""
+    unknown = sorted(set(params) - set(SITE_PARAM_KEYS))
+    if unknown:
+        raise ParamError(f"unknown SITE_PARAMS keys: {unknown}")
+    m = _SITE_PARAMS_BLOCK.search(base_source)
+    if not m:
+        raise ParamError("base site source has no SITE_PARAMS block")
+    full = {**ast.literal_eval(m.group(0).split("=", 1)[1].strip()), **params}
+    block = "SITE_PARAMS = {\n" + "".join(f'    "{k}": {float(full[k])!r},\n' for k in SITE_PARAM_KEYS if k in full) + "}\n"
+    return _SITE_PARAMS_BLOCK.sub(lambda _: block, base_source, count=1)
+
+
+def _site_source_edit(c, row) -> str:
+    """change_kind 'source': site_patches keeps only source_sha256, so the text is the Engineer's SitePatch output
+    (agent_tasks.result_json "source_text"), accepted only when its sha256 matches."""
+    r = c.execute(text("SELECT result_json FROM agent_tasks WHERE task_id = :t"), {"t": row["task_id"]}).first()
+    src = _loads(r[0] if r else None).get("source_text") or ""
+    if not src or hashlib.sha256(src.encode("utf-8")).hexdigest() != (row["source_sha256"] or "").removeprefix("sha256:"):
+        raise LookupError("no source_text matching source_sha256")
+    return src
+
+
+def _due(key: str) -> bool:
+    return time.monotonic() >= _patch_retry_at.get(key, 0.0)
+
+
+def _back_off(key: str, err, errors: list[str]) -> None:
+    _patch_retry_at[key] = time.monotonic() + PATCH_RETRY_S
+    errors.append(f"{key}: {err}")
+
+
+def programs_from_patches(db_url: str | None = None, errors: list[str] | None = None) -> list[str]:
+    """One programs row per 'proposed', non-canary patch or site patch that has none yet: the base program's source
+    with the new PARAMS (SITE_PARAMS) block, a fresh hash, the base's phase and envelope, parent_hash = base,
+    patch_ref = the patch id (the router matches on it to fill patches.new_program_hash), status 'draft' (the
+    daemon's start rule). A failing patch is reported in errors and retried after PATCH_RETRY_S. New hashes."""
+    errors = [] if errors is None else errors
+    store = TwinRunStore(db_url)
+    with store.engine.connect() as c:
+        rows = [(dict(r), "flight") for r in c.execute(text(
+            "SELECT p.patch_id, p.base_program_hash, p.params_json, 'params' AS change_kind FROM patches p "
+            "WHERE p.status = 'proposed' AND p.canary = 0 AND NOT EXISTS (SELECT 1 FROM programs g "
+            "WHERE g.patch_ref = p.patch_id) ORDER BY p.created_ms, p.patch_id")).mappings()]
+        rows += [(dict(r), "site") for r in c.execute(text(
+            "SELECT p.patch_id, p.task_id, p.base_program_hash, p.params_json, p.change_kind, p.source_sha256 "
+            "FROM site_patches p WHERE p.status = 'proposed' AND p.canary = 0 AND NOT EXISTS (SELECT 1 FROM "
+            "programs g WHERE g.patch_ref = p.patch_id) ORDER BY p.created_ms, p.patch_id")).mappings()]
+    made = []
+    for row, mode in rows:
+        pid = row["patch_id"]
+        if not _due(pid):
+            continue
+        try:
+            with store.engine.connect() as c:
+                base = c.execute(text("SELECT * FROM programs WHERE program_hash = :h"),
+                                 {"h": row["base_program_hash"]}).mappings().first()
+                if base is None or base["mode"] != mode:
+                    raise LookupError(f"base {mode} program {row['base_program_hash']} not found")
+                params = _loads(row["params_json"])
+                if mode == "flight":
+                    params = validate_params(params)
+                    source = render_source(params, base["source_text"])
+                elif row["change_kind"] == "params":
+                    source = render_site_source(params, base["source_text"])
+                else:
+                    source = _site_source_edit(c, row)
+            h = program_hash(source)
+            if store.insert_patch_program(program_hash=h, mode=mode, phase=base["phase"], name=f"{base['name']}-{pid}",
+                                          source_text=source, params=params, envelope=_loads(base["envelope_json"]),
+                                          parent_hash=base["program_hash"], patch_ref=pid):
+                made.append(h)
+            else:
+                _back_off(pid, f"renders to existing program {h}", errors)
+        except Exception as e:
+            _back_off(pid, repr(e), errors)
+    return made
+
+
+def qualify_patch_programs(db_url: str | None = None, errors: list[str] | None = None) -> list[str]:
+    """G0 -> G1 -> G2 on the fresh hash of every patch-built program whose gates are not finished: the pass that
+    created it, or the next one after a crash (gates already written are not re-run). The status stays 'draft'
+    either way: the QP mission rejects a failing program and the router's fix loop reads the mission state.
+    Returns the hashes whose gates ran to the end."""
+    errors = [] if errors is None else errors
+    store = TwinRunStore(db_url)
+    with store.engine.connect() as c:
+        progs = c.execute(text(
+            "SELECT p.* FROM programs p WHERE p.patch_ref IS NOT NULL AND p.patch_ref NOT LIKE 'human:%' "
+            "AND p.status IN ('draft', 'qualifying') AND NOT EXISTS (SELECT 1 FROM qual_results q WHERE "
+            "q.program_hash = p.program_hash AND (q.gate = 'G2' OR (q.gate IN ('G0', 'G1') AND q.passed = 0))) "
+            "ORDER BY p.created_ms, p.program_hash")).mappings().all()
+        have = {}
+        for p in progs:
+            have[p["program_hash"]] = {}
+            for gate, passed, run_ref in c.execute(text(
+                    "SELECT gate, passed, run_ref FROM qual_results WHERE program_hash = :h AND gate IN ('G0', 'G1') "
+                    "ORDER BY created_ms, qual_id"), {"h": p["program_hash"]}):
+                have[p["program_hash"]].setdefault(gate, (passed, run_ref))
+    done = []
+    for p in progs:
+        h = p["program_hash"]
+        if not _due(h):
+            continue
+        env = _loads(p["envelope_json"])
+        try:
+            _run_gates(store, {"program_hash": h, "gates": []}, mode=p["mode"], source=p["source_text"],
+                       params=_loads(p["params_json"]), envelope=env, db_url=db_url,
+                       wind_shear_ms=env.get("wind_shear_ms"), base_source=p["source_text"], have=have[h])
+            done.append(h)
+        except Exception as e:
+            _back_off(h, repr(e), errors)
+    return done
+
+
 def pipeline_once(db_url: str | None = None) -> dict:
-    """One pass: G2R mirrors, G3 rows, CAL-n for new nominal stand runs, proposal re-runs, locks after human
-    approval, post-lock G1 + G2, programs.status sync."""
-    out = {"g2r": mirror_reviews(db_url), "g3": ingest_stand_runs(db_url), "calibrations": [], "reruns": [],
-           "locked": [], "requalified": [], "errors": []}
+    """One pass: programs from patches and site patches with their G0-G2, G2R mirrors, G3 rows, CAL-n for new
+    nominal stand runs, proposal re-runs, locks after human approval, post-lock G1 + G2, programs.status sync."""
+    errors: list[str] = []
+    programs = programs_from_patches(db_url, errors)
+    patch_gates = qualify_patch_programs(db_url, errors)
+    out = {"programs": programs, "patch_gates": patch_gates, "g2r": mirror_reviews(db_url),
+           "g3": ingest_stand_runs(db_url), "calibrations": [], "reruns": [], "locked": [], "requalified": [],
+           "errors": errors}
     for qid in _uncalibrated_nominals(db_url):
         try:
             out["calibrations"].append(calibrate_stand_run(qid, db_url))

@@ -30,7 +30,7 @@ def _pipeline() -> None:
     try:
         from .qualify import pipeline_once
         out = pipeline_once()
-        if any(out[k] for k in ("g3", "calibrations", "reruns", "locked", "errors")):
+        if any(out[k] for k in ("programs", "patch_gates", "g3", "calibrations", "reruns", "locked", "errors")):
             log.info("pipeline: %s", out)
     except Exception:
         log.exception("qualification pipeline pass failed (the twin loop continues)")
