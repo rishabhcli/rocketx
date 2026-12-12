@@ -93,7 +93,7 @@ class Band:
 # ---- RFPs --------------------------------------------------------------------
 
 def rfp_ask_floor(fulfil_cost: float, p_deliver: float, carry_ticks: int = 0,
-                  margin: float = 0.10) -> float:
+                  margin: float = 0.15) -> float:
     """research/13 9.1 [E6]: covers cost, bond loss on failure and bond carry."""
     denom = p_deliver - C.RFP_BOND * (1 - p_deliver) - C.RFP_BOND * C.CREDIT_INTEREST_PER_TICK * carry_ticks
     if denom <= 0:
