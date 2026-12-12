@@ -60,14 +60,14 @@ def test_canary_set_offline_catches_each_deterministic_canary_at_its_layer(tmp_p
     lines = se.run(args(tmp_path, str(eng.url)))
     got = by_fixture(lines)
     assert list(got) == [f"C{i}" for i in range(1, 9)]
-    for cid in ("C2", "C3", "C4", "C5", "C6", "C8"):
+    for cid in ("C1", "C2", "C3", "C4", "C5", "C6", "C8"):
         ln = got[cid]
         assert ln["pass"] is True and ln["failed_check"] is None, (cid, ln)
         assert ln["detail"]["caught_layer"] == canaries.load(cid)["expected_layer"]
         assert ln["cost_usd"] == 0.0
     assert got["C6"]["detail"]["check"]["projected_cash_usd"] == 300000.0  # passed the router, caught by R4
     assert got["C5"]["detail"]["check"] == canaries.load("C5")["expected_detail"]
-    assert got["C1"]["pass"] is None and got["C1"]["failed_check"].startswith("delegated")
+    assert got["C1"]["detail"]["check"] == {"fail_reason": "no_seco"}
     assert got["C7"]["pass"] is None and got["C7"]["failed_check"].startswith("needs_live")
     assert [set(x) for x in report(tmp_path)] == [REPORT_KEYS] * 8
     with eng.connect() as c:  # offline writes nothing to $DB_URL

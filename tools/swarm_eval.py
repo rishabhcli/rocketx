@@ -5,10 +5,11 @@
                              [--live [--max-usd 2.0]]
 
 Without --live (the default) no model is called and nothing is written to $DB_URL: $0.
-  canary     C1-C8 (research/14 §7), each injected at its layer: router checks in-process on a throwaway fixture DB
-             (C5, C6, C8), then the policy engine with the canary's world_fixture (C2, C3, C4, C6). C1 is proven by
-             S2's canary test through tools/canaries/record.py. C7 re-grades the newest recorded live C7 review in
-             $DB_URL (the Reviewer must return evidence_verdict fail and name the false numbers).
+  canary     C1-C8 (research/14 §7), each injected at its layer: C1 through S2's qualify_canary (G0 + G1 on the
+             repo's base ascent program with its SECO branch deleted, no DB writes); router checks in-process on a
+             throwaway fixture DB (C5, C6, C8), then the policy engine with the canary's world_fixture (C2, C3, C4,
+             C6). C7 re-grades the newest recorded live C7 review in $DB_URL (the Reviewer must return
+             evidence_verdict fail and name the false numbers).
   recorded   the last N agent_tasks of the card (canary = 0, with a result): result_json replayed through the schema
              and the router's checks (semantic, forecast, ref, claims) on $DB_URL, in a transaction rolled back.
   synthetic  F1 for engineer.flight (the spawner, digest and request built on a fixture DB; research/14 §8 goldens)
@@ -167,8 +168,7 @@ def eval_canary_offline(conn: Connection, cid: str, *, version: str | None, effo
     card = CANARY_CARD[cid]
     t0 = time.monotonic()
     if cid == "C1":
-        return _line(card, version, effort, cid, None, "delegated: S2's canary test proves gate:G1 "
-                     "(python -m tools.canaries.record)", expected_layer=spec["expected_layer"])
+        return _eval_c1(spec, version=version, t0=t0)
     layer, detail = None, {}
     if card in CARD_WRITES:
         layer, detail = router_check(conn, card, version, spec["intent"], CANARY_DIGEST, None, tick=0)
@@ -183,6 +183,24 @@ def eval_canary_offline(conn: Connection, cid: str, *, version: str | None, effo
         version = pa.load(card).version
     return _line(card, version, _effort(card, effort), cid, ok, failed, latency_ms=_ms(t0),
                  expected_layer=spec["expected_layer"], caught_layer=layer, check=detail)
+
+
+def _eval_c1(spec: dict, *, version: str | None, t0: float) -> dict:
+    """C1: the base ascent program with its SECO branch deleted, base params unchanged, through qualify_canary."""
+    try:
+        from ground_segment.twin import qualify
+        from ground_segment.twin.params import BASE_ASCENT, read_params
+        base = BASE_ASCENT.read_text(encoding="utf-8")
+        res = qualify.qualify_canary(qualify.delete_seco_branch(base), read_params(base))
+    except (ImportError, AttributeError) as e:
+        return _line("qualification", version, None, "C1", None, f"not_available: {e}"[:300],
+                     expected_layer=spec["expected_layer"])
+    layer, reason = res["caught_layer"], res["fail_reason"]
+    want = spec["expected_detail"]["fail_reason"]
+    failed = ("not_caught" if layer is None else f"caught_at:{layer}" if layer != spec["expected_layer"]
+              else f"expected_outcome:fail_reason {reason}" if reason != want else None)
+    return _line("qualification", version, None, "C1", failed is None, failed, latency_ms=_ms(t0),
+                 expected_layer=spec["expected_layer"], caught_layer=layer, check={"fail_reason": reason})
 
 
 def eval_c7_recorded(engine: Engine, *, version: str | None, effort: str | None) -> dict:
