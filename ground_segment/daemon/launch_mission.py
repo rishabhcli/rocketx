@@ -12,7 +12,9 @@ from ground_segment.daemon.workflow import Batch, Block, Checkpoint, ConsumeSign
 
 MAX_ATTEMPTS = 3
 # Starter lifter (research/13 section 5.4 rows 1-3): buy, then load slightly less than bought.
-STARTER_LOAD_T = {"lox": 414.1, "lch4": 90.2, "lh2": 15.8}
+# Stage mix from /v1/flight-computer-spec lox_frac: S1 methalox 410 t (0.78) + S2 hydrolox 110 t (0.857) =
+# lox 414.07, lch4 90.2, lh2 15.73. The live sim rejects any load above 520.0 t ("exceeds active tank capacity").
+STARTER_LOAD_T = {"lox": 414.0, "lch4": 90.2, "lh2": 15.7}
 # Used for R4/R5 only while no mid price is known. Conservative on purpose ([CONFIRM] from the catalog/macro).
 FALLBACK_FUEL_USD = 300000.0
 
