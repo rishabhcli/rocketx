@@ -1,127 +1,91 @@
-"""twin_runs writer (insert-only), the atomic TR and Q counters, and the qualification tables (research/13 §3.2, §3.5).
-
-Stdlib sqlite3 until the Phase 0 DB layer lands; then swap `_connect` for the shared get_engine("twin").
-The CREATE statements are the research/13 DDL verbatim and are no-ops once bootstrap has made the tables.
+"""S2-owned tables through the shared DB layer (research/13 §3.5): twin_runs (insert-only, atomic TR counter),
+programs and qual_results (Q counter). Tables come from ground_segment/common/schema.sql via bootstrap.
 """
 from __future__ import annotations
 
 import json
-import os
-import sqlite3
-import time
-from pathlib import Path
 
-DDL = """
-CREATE TABLE IF NOT EXISTS id_counters (
-  counter_name  TEXT PRIMARY KEY,
-  next_value    BIGINT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS twin_runs (
-  run_id              TEXT PRIMARY KEY,
-  kind                TEXT NOT NULL CHECK (kind IN ('flight_nominal', 'flight_sweep', 'site_scenario', 'site_sweep', 'calibration_replay')),
-  program_hash        TEXT NOT NULL,
-  params_json         TEXT NOT NULL,
-  seeds_json          TEXT NOT NULL,
-  calibration_id      TEXT,
-  passed              INTEGER NOT NULL CHECK (passed IN (0, 1)),
-  pass_count          INTEGER NOT NULL,
-  run_count           INTEGER NOT NULL,
-  summary_json        TEXT NOT NULL,
-  requested_by_task   TEXT,
-  created_ms          BIGINT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS programs (
-  program_hash         TEXT PRIMARY KEY,
-  mode                 TEXT NOT NULL CHECK (mode IN ('flight', 'site')),
-  phase                TEXT NOT NULL,
-  name                 TEXT NOT NULL,
-  source_text          TEXT NOT NULL,
-  params_json          TEXT NOT NULL,
-  envelope_json        TEXT NOT NULL,
-  parent_hash          TEXT,
-  patch_ref            TEXT,
-  status               TEXT NOT NULL CHECK (status IN ('draft', 'qualifying', 'released', 'rejected', 'retired')),
-  created_ms           BIGINT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS qual_results (
-  qual_id         TEXT PRIMARY KEY,
-  program_hash    TEXT NOT NULL,
-  gate            TEXT NOT NULL CHECK (gate IN ('G0', 'G1', 'G2', 'G2R', 'G3', 'G4')),
-  mode            TEXT NOT NULL CHECK (mode IN ('flight', 'site')),
-  scenario        TEXT,
-  passed          INTEGER NOT NULL CHECK (passed IN (0, 1)),
-  status          TEXT NOT NULL CHECK (status IN ('done', 'superseded')),
-  run_ref         TEXT,
-  metrics_json    TEXT NOT NULL,
-  cost_usd        DOUBLE PRECISION NOT NULL DEFAULT 0,
-  created_tick    BIGINT NOT NULL,
-  created_ms      BIGINT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_qual_results_program ON qual_results (program_hash, gate);
-INSERT INTO id_counters (counter_name, next_value) VALUES ('TR', 1) ON CONFLICT (counter_name) DO NOTHING;
-INSERT INTO id_counters (counter_name, next_value) VALUES ('Q', 1) ON CONFLICT (counter_name) DO NOTHING;
-"""
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+
+from ground_segment.common.db import dumps_json, get_engine, make_engine, next_counter, now_ms
+
+_by_url: dict[str, Engine] = {}
 
 
-def sqlite_path(db_url: str | None = None) -> Path:
-    url = db_url or os.environ.get("DB_URL", "sqlite:///data/gs.db")
-    if not url.startswith("sqlite:///"):
-        raise RuntimeError(f"twin store supports sqlite:/// URLs until the shared DB layer lands, got {url.split(':')[0]}")
-    return Path(url[len("sqlite:///"):])
+def engine_for(db_url: str | None = None) -> Engine:
+    """The twin process engine from DB_URL, or an explicit URL (tests, CLI overrides)."""
+    if db_url is None:
+        return get_engine("twin")
+    if db_url not in _by_url:
+        _by_url[db_url] = make_engine(db_url)
+    return _by_url[db_url]
+
+
+def dispose(db_url: str) -> None:
+    eng = _by_url.pop(db_url, None)
+    if eng is not None:
+        eng.dispose()
 
 
 class TwinRunStore:
     def __init__(self, db_url: str | None = None):
-        self.path = sqlite_path(db_url)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        con = self._connect()
-        try:
-            con.executescript(DDL)
-        finally:
-            con.close()
+        self.engine = engine_for(db_url)
 
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(self.path, timeout=5.0, isolation_level=None)
-        con.execute("PRAGMA journal_mode=WAL")
-        con.execute("PRAGMA synchronous=NORMAL")
-        con.execute("PRAGMA busy_timeout=5000")
-        return con
-
-    @staticmethod
-    def next_id(con: sqlite3.Connection, counter: str) -> str:
-        n = con.execute("UPDATE id_counters SET next_value = next_value + 1 WHERE counter_name = ? "
-                        "RETURNING next_value - 1", (counter,)).fetchone()[0]
-        return f"{counter}-{n}"
-
-    def next_run_id(self, con: sqlite3.Connection) -> str:
-        return self.next_id(con, "TR")
-
+    # ---- twin_runs ------------------------------------------------------------
     def insert(self, *, kind: str, program_hash: str, params: dict, seeds: list[int], calibration_id: str | None,
                summary: dict, requested_by_task: str | None) -> str:
-        con = self._connect()
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            run_id = self.next_run_id(con)
+        with self.engine.begin() as c:
+            run_id = f"TR-{next_counter(c, 'TR')}"
             summary = {**summary, "run_id": run_id}
-            con.execute(
+            c.execute(text(
                 "INSERT INTO twin_runs (run_id, kind, program_hash, params_json, seeds_json, calibration_id, passed, "
-                "pass_count, run_count, summary_json, requested_by_task, created_ms) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (run_id, kind, program_hash, json.dumps(params, sort_keys=True), json.dumps(seeds), calibration_id,
-                 int(summary["passed"]), summary["pass_count"], summary["run_count"], json.dumps(summary),
-                 requested_by_task, int(time.time() * 1000)))
-            con.execute("COMMIT")
-            return run_id
-        except Exception:
-            con.execute("ROLLBACK")
-            raise
-        finally:
-            con.close()
+                "pass_count, run_count, summary_json, requested_by_task, created_ms) VALUES (:run_id, :kind, "
+                ":program_hash, :params_json, :seeds_json, :calibration_id, :passed, :pass_count, :run_count, "
+                ":summary_json, :requested_by_task, :created_ms)"),
+                {"run_id": run_id, "kind": kind, "program_hash": program_hash, "params_json": dumps_json(params),
+                 "seeds_json": dumps_json(seeds), "calibration_id": calibration_id, "passed": int(summary["passed"]),
+                 "pass_count": summary["pass_count"], "run_count": summary["run_count"],
+                 "summary_json": dumps_json(summary), "requested_by_task": requested_by_task,
+                 "created_ms": now_ms()})
+        return run_id
 
     def get(self, run_id: str) -> dict | None:
-        con = self._connect()
-        try:
-            row = con.execute("SELECT summary_json FROM twin_runs WHERE run_id = ?", (run_id,)).fetchone()
-        finally:
-            con.close()
+        with self.engine.connect() as c:
+            row = c.execute(text("SELECT summary_json FROM twin_runs WHERE run_id = :r"), {"r": run_id}).first()
         return json.loads(row[0]) if row else None
+
+    # ---- programs ---------------------------------------------------------------
+    def insert_human_program(self, *, program_hash: str, mode: str, phase: str, name: str, source_text: str,
+                             params: dict, envelope: dict) -> str:
+        """Insert a hand-written program (status 'draft', patch_ref 'human:<n>'). Raises on a duplicate hash."""
+        with self.engine.begin() as c:
+            if c.execute(text("SELECT 1 FROM programs WHERE program_hash = :h"), {"h": program_hash}).first():
+                raise ValueError(f"program {program_hash} already exists; qualification results are per hash")
+            n = c.execute(text("SELECT count(*) FROM programs WHERE patch_ref LIKE 'human:%'")).scalar_one() + 1
+            c.execute(text(
+                "INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json, "
+                "parent_hash, patch_ref, status, created_ms) VALUES (:h, :mode, :phase, :name, :src, :params, :env, "
+                "NULL, :ref, 'draft', :ms)"),
+                {"h": program_hash, "mode": mode, "phase": phase, "name": name, "src": source_text,
+                 "params": dumps_json(params), "env": dumps_json(envelope), "ref": f"human:{n}", "ms": now_ms()})
+        return f"human:{n}"
+
+    def set_program_status(self, program_hash: str, status: str) -> None:
+        with self.engine.begin() as c:
+            c.execute(text("UPDATE programs SET status = :s WHERE program_hash = :h"), {"s": status, "h": program_hash})
+
+    # ---- qual_results -----------------------------------------------------------
+    def insert_qual(self, *, program_hash: str, gate: str, mode: str, passed: bool, run_ref: str | None,
+                    metrics: dict, scenario: str | None = None, cost_usd: float = 0.0) -> str:
+        with self.engine.begin() as c:
+            qual_id = f"Q-{next_counter(c, 'Q')}"
+            tick = c.execute(text("SELECT last_tick FROM stream_cursor WHERE id = 1")).scalar_one_or_none()
+            c.execute(text(
+                "INSERT INTO qual_results (qual_id, program_hash, gate, mode, scenario, passed, status, run_ref, "
+                "metrics_json, cost_usd, created_tick, created_ms) VALUES (:q, :h, :gate, :mode, :scenario, :passed, "
+                "'done', :run_ref, :metrics, :cost, :tick, :ms)"),
+                {"q": qual_id, "h": program_hash, "gate": gate, "mode": mode, "scenario": scenario,
+                 "passed": int(passed), "run_ref": run_ref, "metrics": dumps_json(metrics), "cost": cost_usd,
+                 "tick": int(tick or 0), "ms": now_ms()})
+        return qual_id

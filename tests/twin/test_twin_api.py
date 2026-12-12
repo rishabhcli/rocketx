@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from ground_segment.common.db import bootstrap
 from ground_segment.twin import api
+from ground_segment.twin.store import dispose, engine_for
 from ground_segment.twin.params import (DEFAULT_ASCENT_PARAMS, ParamError, program_hash, read_params,
                                         render_source, validate_params, BASE_ASCENT)
 from ground_segment.twin.sweep import dispersion
@@ -15,7 +17,10 @@ from ground_segment.twin.sweep import dispersion
 @pytest.fixture()
 def db_url():
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:   # removed after the test: no leftovers
-        yield f"sqlite:///{(Path(d) / 'gs.db').as_posix()}"
+        url = f"sqlite:///{(Path(d) / 'gs.db').as_posix()}"
+        bootstrap(engine_for(url))
+        yield url
+        dispose(url)
 
 
 @pytest.fixture(autouse=True)

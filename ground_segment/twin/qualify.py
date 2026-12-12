@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
-import time
 
 from tools.lint_vm import g0_check
 
@@ -23,34 +21,6 @@ from .store import TwinRunStore
 
 G2_SEEDS = list(range(1, 51))
 ENVELOPE_KEYS = ("destination_node", "payload_mass_t_max", "spaceport_id", "launch_azimuth_deg", "blueprint_id")
-
-
-def _current_tick(con: sqlite3.Connection) -> int:
-    try:
-        row = con.execute("SELECT last_tick FROM stream_cursor WHERE id = 1").fetchone()
-        return int(row[0]) if row and row[0] is not None else 0
-    except sqlite3.Error:
-        return 0
-
-
-def _write_qual(store: TwinRunStore, *, program_hash: str, gate: str, mode: str, passed: bool,
-                run_ref: str | None, metrics: dict) -> str:
-    con = store._connect()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        qual_id = store.next_id(con, "Q")
-        con.execute(
-            "INSERT INTO qual_results (qual_id, program_hash, gate, mode, scenario, passed, status, run_ref, "
-            "metrics_json, cost_usd, created_tick, created_ms) VALUES (?, ?, ?, ?, NULL, ?, 'done', ?, ?, 0, ?, ?)",
-            (qual_id, program_hash, gate, mode, int(passed), run_ref, json.dumps(metrics), _current_tick(con),
-             int(time.time() * 1000)))
-        con.execute("COMMIT")
-        return qual_id
-    except Exception:
-        con.execute("ROLLBACK")
-        raise
-    finally:
-        con.close()
 
 
 def submit(*, mode: str, phase: str, name: str, source_text: str, envelope: dict, db_url: str | None = None,
@@ -66,26 +36,13 @@ def submit(*, mode: str, phase: str, name: str, source_text: str, envelope: dict
         params, source = {}, source_text
     h = program_hash(source)
 
-    con = store._connect()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        if con.execute("SELECT 1 FROM programs WHERE program_hash = ?", (h,)).fetchone():
-            con.execute("ROLLBACK")
-            raise ValueError(f"program {h} already exists; qualification results are per hash")
-        n = con.execute("SELECT count(*) FROM programs WHERE patch_ref LIKE 'human:%'").fetchone()[0] + 1
-        con.execute(
-            "INSERT INTO programs (program_hash, mode, phase, name, source_text, params_json, envelope_json, "
-            "parent_hash, patch_ref, status, created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 'draft', ?)",
-            (h, mode, phase, name, source, json.dumps(params, sort_keys=True), json.dumps(envelope, sort_keys=True),
-             f"human:{n}", int(time.time() * 1000)))
-        con.execute("COMMIT")
-    finally:
-        con.close()
+    n_ref = store.insert_human_program(program_hash=h, mode=mode, phase=phase, name=name, source_text=source,
+                                       params=params, envelope=envelope)
 
-    out = {"program_hash": h, "patch_ref": f"human:{n}", "gates": []}
+    out = {"program_hash": h, "patch_ref": n_ref, "gates": []}
 
     def record(gate, passed, run_ref, metrics):
-        q = _write_qual(store, program_hash=h, gate=gate, mode=mode, passed=passed, run_ref=run_ref, metrics=metrics)
+        q = store.insert_qual(program_hash=h, gate=gate, mode=mode, passed=passed, run_ref=run_ref, metrics=metrics)
         out["gates"].append({"gate": gate, "passed": passed, "qual_id": q, "run_ref": run_ref})
         return passed
 
@@ -116,11 +73,7 @@ def submit(*, mode: str, phase: str, name: str, source_text: str, envelope: dict
 
 
 def _finish(store: TwinRunStore, h: str, out: dict, status: str) -> dict:
-    con = store._connect()
-    try:
-        con.execute("UPDATE programs SET status = ? WHERE program_hash = ?", (status, h))
-    finally:
-        con.close()
+    store.set_program_status(h, status)
     out["status"] = status
     return out
 

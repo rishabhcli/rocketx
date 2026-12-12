@@ -5,7 +5,7 @@ from tools.lint_vm import g0_check
 from ground_segment.twin.vm import load_program
 from ground_segment.twin.flight_twin import FlightConfig, g1_check, simulate
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 ASCENT = (ROOT / "flight_sw" / "ascent_param.py").read_text(encoding="utf-8")
 
 SITE_2000_OPS = """
