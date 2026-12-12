@@ -4,6 +4,7 @@ python -m ground_segment.pricer experiment start <n> --spend <usd> --action <ref
                                             -> start NEV experiment n (2-6) before its action
 python -m ground_segment.pricer kit --catalog <file.json | live> --cash <usd> [--company X]
                                             -> kit table + the register_blueprint curl to run by hand
+python -m ground_segment.pricer economy     -> live money and resources JSON (what the Economy panel shows)
 """
 import argparse
 import json
@@ -18,6 +19,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="python -m ground_segment.pricer")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("once")
+    sub.add_parser("economy")
     ex = sub.add_parser("experiment")
     ex.add_argument("action", choices=["start"])
     ex.add_argument("n", type=int, choices=[2, 3, 4, 5, 6])
@@ -38,6 +40,11 @@ def main(argv=None) -> int:
 
     engine = db.get_engine("pricer")
     state = process.State()
+    if args.cmd == "economy":
+        from . import economy
+        with engine.begin() as conn:
+            print(json.dumps(economy.economy(conn), indent=2, default=str))
+        return 0
     if args.cmd == "once":
         print(json.dumps(process.step(engine, state)))
         return 0
