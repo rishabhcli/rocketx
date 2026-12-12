@@ -243,13 +243,13 @@ def test_spawner_new_strategist_events_and_load_shedding(tmp_path):
     assert {"strat:ev:first_orbit", "strat:ev:online:asm-k1", "strat:ev:price:1", "strat:ev:blocked:LM-D-2-0"} <= keys
     assert any(k.startswith("nar:") for k in keys)
 
-    # Trigger soft budget shedding (>= llm_usd_per_hour_soft = 30.0): drops narrator, halves fanout, deals votes=1, cadence x2.
+    # Trigger soft budget shedding (>= llm_usd_per_hour_soft = 40.0): drops narrator, halves fanout, deals votes=1, cadence x2.
     with eng.begin() as c:
         admin.policy_set(c, "tier2_unlocked", 1)
         c.execute(text("""INSERT INTO agent_calls (call_id, task_id, role, model, effort, prompt_version, in_tok, out_tok,
                           cache_read_tok, cache_write_tok, cost_usd, usage_json, latency_ms, stop_reason, created_ms)
                           VALUES ('AC-1', 'AT-0', 'strategist', 'claude-fable-5-2', 'high', 'v2', 1, 1,
-                                  0, 0, 35.0, '{}', 10, 'end_turn', :t)"""),
+                                  0, 0, 45.0, '{}', 10, 'end_turn', :t)"""),
                   {"t": T0_MS + 1000})
         c.execute(text("""INSERT INTO directives (directive_id, task_id, tick, status, directive_json, forecast_json,
                           clamp_notes_json, applied_tick, expires_tick, canary)

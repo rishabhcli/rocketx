@@ -99,11 +99,11 @@ def test_tier1_card_settings_match_research_14_table():
     assert (cards.CARDS["deals_pricer.bid"].mode, cards.CARDS["deals_pricer.bid"].kind,
             cards.CARDS["deals_pricer.bid"].effort, cards.CARDS["deals_pricer.bid"].max_tokens,
             cards.CARDS["deals_pricer.bid"].tool_cap, cards.CARDS["deals_pricer.bid"].deadline_ticks) == (
-        "bid", "bid_vote", "low", 2048, 0, 60)
+        None, "bid_vote", "low", 2048, 0, 60)
     assert (cards.CARDS["deals_pricer.reply"].mode, cards.CARDS["deals_pricer.reply"].kind,
             cards.CARDS["deals_pricer.reply"].effort, cards.CARDS["deals_pricer.reply"].max_tokens,
             cards.CARDS["deals_pricer.reply"].tool_cap, cards.CARDS["deals_pricer.reply"].deadline_ticks) == (
-        "reply", "deal_reply", "low", 2048, 0, 60)
+        None, "deal_reply", "low", 2048, 0, 60)
     assert (cards.CARDS["incident_analyst"].mode, cards.CARDS["incident_analyst"].kind,
             cards.CARDS["incident_analyst"].effort, cards.CARDS["incident_analyst"].max_tokens,
             cards.CARDS["incident_analyst"].tool_cap, cards.CARDS["incident_analyst"].deadline_ticks) == (

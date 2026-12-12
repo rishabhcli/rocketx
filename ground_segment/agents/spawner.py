@@ -4,9 +4,7 @@
   calls it in-process for follow-up work; the rule table below calls it once a second.
 - free_slots(): the R10 concurrency caps (global 8; per role) that workers check before leasing.
 - sweep_expired(): the research/13 §3.2 lease-expiry statements, run every 5 s.
-
-Rules still to add once their inputs are defined: first orbit, new asset OPERATING, compute price
-move > 10% in 300 ticks and mission blocked > 60 ticks (strategist events; research/14 §3.0).
+- shedding_state(): load shedding under budget/concurrency pressure without ever shedding P0.
 """
 from __future__ import annotations
 

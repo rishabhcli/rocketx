@@ -5,8 +5,8 @@ claims check -> write to router-owned tables. Each rejection names its layer, so
 router:R2, router:semantic, router:forecast_check (C8), router:ref_check (C5), router:claims_check.
 
 agents may insert policy_blocks rows only with rule_id R2, R9 or R10. escalate_human goes to rulings;
-the router never writes approvals. Writers built so far: strategist.directive and narrator. The
-engineering writers (patches, calibration_proposals, reviews) and the fix loop live in router_engineering.py.
+the router never writes approvals. The engineering writers (patches, site_patches, calibration_proposals,
+reviews) and the fix loop live in router_engineering.py.
 """
 from __future__ import annotations
 
