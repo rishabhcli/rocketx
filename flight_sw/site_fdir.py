@@ -3,7 +3,7 @@
 # Priority: 1 latch-up -> 2 conjunction -> 3 load shed -> 4 thermal governor -> 5 cryo (-> 6 dust/glaze).
 # Lint:   python3 tools/lint_vm.py flight_sw/site_fdir.py step_site
 # Submit (S5, once the kit blueprint exists; do not run before):
-#   python -m ground_segment.twin.qualify submit --mode site --name site-fdir-v1 --source flight_sw/site_fdir.py --envelope '<kit blueprint and node>'
+#   python -m ground_segment.twin.qualify submit --mode site --phase site --name site-fdir-v3 --source flight_sw/site_fdir.py --envelope "$(cat flight_sw/site_fdir.envelope.json)"
 # Keys: telem/actuator names from portal "Flight VM" §3. Units [CONFIRM]: battery_pct and health are
 # fractions 0..1 and collision_risk_pct is percent, as the portal template compares them (0.25, 0.92, 1.2).
 # [CONFIRM] mem persists by in-place mutation between ticks (portal gives only the 16,384 B limit).
