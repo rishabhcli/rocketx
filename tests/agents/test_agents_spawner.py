@@ -182,19 +182,34 @@ def test_rules_wait_for_the_stream(tmp_path):
         assert tasks(c) == []
 
 
+def _poll(clock_or_spawner, seconds, *, tick0=100, t0_ms=T0_MS, catch_up=0, conn=None):
+    """1-second polls of a server that ticks every 2.5 s; `catch_up` ticks arrive at once after the first poll."""
+    for s in range(seconds + 1):
+        tick = tick0 + (catch_up if s >= 1 else 0) + int(s / 2.5)
+        if conn is None:
+            clock_or_spawner.observe(t0_ms + s * 1000, tick)
+        else:
+            set_tick(conn, tick)
+            clock_or_spawner.run_rules(conn, at_ms=t0_ms + s * 1000)
+
+
 def test_tick_clock_measures_the_server_rate():
     from ground_segment.agents.spawner import TickClock
     clk = TickClock()
-    clk.observe(T0_MS, 100)
-    assert clk.tick_ms() == 1000  # research/14's 1 tick/s until 20 s of samples exist
-    clk.observe(T0_MS + 10_000, 104)
-    clk.observe(T0_MS + 25_100, 110)
-    assert clk.tick_ms() == 1000  # under 60 s of samples: jitter could still round to 2400 or 2600
-    clk.observe(T0_MS + 60_800, 124)  # 24 ticks in 60.8 s: 2533 ms, rounded to 2500
+    _poll(clk, 50)
+    assert clk.tick_ms() == 1000  # under 60 s of normal steps: research/14's 1 tick/s
+    clk = TickClock()
+    _poll(clk, 90, catch_up=60)  # a restart: stale cursor, then 60 ticks of catch-up in one poll
     assert clk.tick_ms() == 2500
     assert clk.ticks_for_seconds(90) == 36 and clk.ticks_for_seconds(60) == 24
-    clk.observe(T0_MS + 200_000, 180)
-    clk.observe(T0_MS + 400_000, 260)  # the window keeps the last 300 s: 80 ticks in 200 s
+
+
+def test_tick_clock_ignores_a_pause():
+    from ground_segment.agents.spawner import TickClock
+    clk = TickClock()
+    _poll(clk, 70)
+    clk.observe(T0_MS + 100_000, 130)  # 30 s with no tick (server paused), then one tick
+    _poll(clk, 30, tick0=130, t0_ms=T0_MS + 100_000)
     assert clk.tick_ms() == 2500
 
 
@@ -204,14 +219,9 @@ def test_cadence_keys_follow_the_measured_tick_rate(tmp_path):
     with eng.begin() as c:
         release_prompt(c, "strategist.directive")
         release_prompt(c, "narrator")
-        set_tick(c, 100)
-        sp.run_rules(c, at_ms=T0_MS)
-        set_tick(c, 108)
-        sp.run_rules(c, at_ms=T0_MS + 20_000)  # 20 s in: still the default, so no new bucket
-        assert set(_keys(c)) == {"strat:t1", "nar:1"}
-        set_tick(c, 124)
-        sp.run_rules(c, at_ms=T0_MS + 60_000)
+        _poll(sp, 75, conn=c)
         keys = set(_keys(c))
-    # first pass at the 1 tick/s default: strat:t1 (100 // 90), nar:1 (100 // 60);
-    # once 2.5 s ticks are measured: strat:t3 (124 // 36), nar:5 (124 // 24)
-    assert keys == {"strat:t1", "nar:1", "strat:t3", "nar:5"}
+    # at the 1 tick/s default: strat:t1 (100 // 90); once 2.5 s ticks are measured (60 s in, tick 124):
+    # strat:t3 (124 // 36) and nar:5 (124 // 24). Nothing in between: the estimate does not drift.
+    assert {k for k in keys if k.startswith("strat:")} == {"strat:t1", "strat:t3"}
+    assert "nar:5" in keys

@@ -32,30 +32,36 @@ class TickClock:
 
     The agents process never holds the Space Race token, so it cannot ask the server. research/14 §3.0 turns
     seconds into ticks (cadence_ticks = strategist_cadence_s x ticks/s); with 2.5 s ticks, 90 ticks would be
-    225 s. The period is rounded to 100 ms so cadence buckets (and their dedupe keys) stay stable.
+    225 s. Only the moments the tick advances are kept, and only normal steps (1-3 ticks within 10 s) are
+    averaged: a restart's catch-up jump or a paused server would otherwise skew the estimate, move the
+    cadence bucket and spawn extra tasks (seen on Azure). Rounded to 100 ms; 1 tick/s until 60 s of steps.
     """
     WINDOW_MS = 300_000
-    # 60 s of samples: cursor jitter (~1 s) is then <= 1.7% and rounds to the true period. A 20 s span read
-    # 2,300-2,400 ms on Azure, and each shifting estimate moved the cadence bucket and spawned another directive.
     MIN_SPAN_MS = 60_000
+    MAX_STEP_TICKS = 3
+    MAX_STEP_MS = 10_000
 
     def __init__(self) -> None:
-        self._samples: list[tuple[int, int]] = []
+        self._changes: list[tuple[int, int]] = []
 
     def observe(self, at_ms: int, tick: int) -> None:
-        self._samples.append((at_ms, tick))
-        self._samples = [s for s in self._samples if s[0] >= at_ms - self.WINDOW_MS]
+        if not self._changes or tick != self._changes[-1][1]:
+            self._changes.append((at_ms, tick))
+        self._changes = [c for c in self._changes if c[0] >= at_ms - self.WINDOW_MS]
 
     def tick_ms(self) -> int:
-        if len(self._samples) < 2:
+        span_ms = ticks = 0
+        for (m0, t0), (m1, t1) in zip(self._changes, self._changes[1:]):
+            if 1 <= t1 - t0 <= self.MAX_STEP_TICKS and m1 - m0 <= self.MAX_STEP_MS:
+                span_ms += m1 - m0
+                ticks += t1 - t0
+        if span_ms < self.MIN_SPAN_MS:
             return DEFAULT_TICK_MS
-        (m0, t0), (m1, t1) = self._samples[0], self._samples[-1]
-        if m1 - m0 < self.MIN_SPAN_MS or t1 <= t0:
-            return DEFAULT_TICK_MS
-        return max(100, int(round((m1 - m0) / (t1 - t0) / 100.0)) * 100)
+        return max(100, int(round(span_ms / ticks / 100.0)) * 100)
 
     def ticks_for_seconds(self, seconds: float) -> int:
         return max(1, int(round(seconds * 1000.0 / self.tick_ms())))
+
 
 INSERT_TASK = text("""
 INSERT INTO agent_tasks (task_id, role, mode, kind, priority, dedupe_key, parent_task_id, mission_id, brief_json,
