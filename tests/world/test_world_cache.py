@@ -337,3 +337,21 @@ def test_paid_compact_timeout_is_not_retried_and_counts_against_the_window(engin
         world.step()
     assert len(calls) == 1
     client.close()
+
+
+def test_free_only_mode_never_pulls_metered_telemetry_but_keeps_free_reads(engine):
+    """--free-only: whoami/macro/catalog keep flowing (NEV needs whoami); compact telemetry is never sent."""
+    server = Server()
+    clock = FakeClock()
+    client = wc.make_client(BASE, TOKEN, transport=httpx.MockTransport(server))
+    world = wc.WorldCache(engine, client, clock=clock, allow_metered=False)
+    _gap(engine, "g1", "evicted", 1)
+    _unconfirmed(engine, "b1", 1)
+    for t in range(100, 200):
+        set_tick(engine, server, t)
+        clock.t += 5
+        world.step()
+    assert server.count("/v1/company/telemetry") == 0
+    assert server.count("/v1/company/whoami") >= 9
+    assert rows(engine, "SELECT count(*) AS n FROM world_snapshots WHERE source = 'whoami'")[0]["n"] >= 9
+    client.close()

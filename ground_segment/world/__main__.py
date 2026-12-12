@@ -1,4 +1,7 @@
-"""python -m ground_segment.world   (supervisor child; env SPACERACE_API_URL, SPACERACE_API_TOKEN, DB_URL)
+"""python -m ground_segment.world [--free-only]   (supervisor child; env SPACERACE_API_URL, SPACERACE_API_TOKEN, DB_URL)
+
+--free-only: only the $0 reads (catalog, whoami, macro); never a metered compact telemetry pull.
+Use it on a watch-only laptop so a second world cache never spends the team's snapshot quota.
 
 Runs the world cache loop (ground_segment/world/cache.py). Exits non-zero on any fatal error so the
 supervisor restarts it 1 s later (research/13 section 2). Never logs the token.
@@ -23,7 +26,8 @@ def main(argv=None) -> int:
     try:
         engine = db.get_engine("world")
         client = cache.make_client(url, token)
-        cache.WorldCache(engine, client).run()
+        free_only = "--free-only" in (sys.argv[1:] if argv is None else argv)
+        cache.WorldCache(engine, client, allow_metered=not free_only).run()
     except KeyboardInterrupt:
         return 0
     except Exception as e:  # fatal: exit non-zero so the supervisor restarts us

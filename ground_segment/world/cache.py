@@ -81,8 +81,9 @@ class _Due:
 
 
 class WorldCache:
-    def __init__(self, engine: Engine, client: httpx.Client, clock=None):
+    def __init__(self, engine: Engine, client: httpx.Client, clock=None, allow_metered: bool = True):
         self.engine = engine
+        self.allow_metered = allow_metered   # False: free reads only, never a metered telemetry pull
         self.client = client
         self.clock = clock or SystemClock()
         auth = client.headers.get("Authorization", "")
@@ -110,7 +111,7 @@ class WorldCache:
             self._macro.last_tick = tick
             out["macro"] = self.fetch_macro(tick)
         now = self.clock.monotonic()
-        if now >= self._next_trigger_poll:
+        if self.allow_metered and now >= self._next_trigger_poll:
             self._next_trigger_poll = now + TRIGGER_POLL_S
             out["telemetry_compact"] = self.maybe_compact(tick)
         return out
