@@ -209,16 +209,40 @@ def _launch_assemblies(c: Connection, subject_ref: str) -> list[tuple[str, str |
 
 # ---- observers: one per kind -----------------------------------------------------
 
+STAND_REF = "stand:"     # G3 run_ref is 'stand:SR-n' (twin/qualify.py); a bare 'SR-n' is read the same way
+
+
+def _stand_run_id(run_ref: str | None) -> str | None:
+    return run_ref[len(STAND_REF):] if run_ref and run_ref.startswith(STAND_REF) else run_ref
+
+
+def _stand_row(c: Connection, run_ref: str | None, column: str) -> dict:
+    """request_json or response_json of the stand run behind a G3 run_ref, parsed ({} if none)."""
+    sid = _stand_run_id(run_ref)
+    if not sid:
+        return {}
+    return _loads(c.execute(text(f"SELECT {column} FROM stand_runs WHERE stand_run_id = :s"), {"s": sid}).scalar())
+
+
+def _stand_seed(req: dict):
+    """The dispersion seed of a stand request: the daemon stores {"label", "body": {...}} (daemon/stands.py), so
+    the body comes first, then a flat request's top level. None = the nominal run."""
+    body = req.get("body") if isinstance(req.get("body"), dict) else {}
+    for src in (body, req):
+        seed = src.get("dispersion_seed", src.get("seed"))
+        if seed is not None:
+            return seed
+    return None
+
+
 def _stand_obs(c: Connection, p: dict, qual) -> Obs | None:
     if qual is None:
         return None
-    src = {}
-    if qual["run_ref"]:
-        resp = c.execute(text("SELECT response_json FROM stand_runs WHERE stand_run_id = :s"),
-                         {"s": qual["run_ref"]}).scalar()
-        src = _loads(resp)
-        if isinstance(src.get("data"), dict):
-            src = src["data"]
+    src = _stand_row(c, qual["run_ref"], "response_json")
+    for wrapper in ("data", "result"):      # flat, or wrapped (the daemon's outcome_passed reads "result")
+        if isinstance(src.get(wrapper), dict):
+            src = src[wrapper]
+            break
     value = _flight_metric(p["metric"], src)
     if value is None:
         value = _flight_metric(p["metric"], _loads(qual["metrics_json"]))
@@ -236,9 +260,11 @@ def observe_stand(c: Connection, p: dict) -> Obs | None:
     if ref.startswith("qual:"):
         q = c.execute(text(f"{_QUAL} WHERE qual_id = :q"), {"q": ref[len("qual:"):]}).mappings().first()
         return _stand_obs(c, p, q)
-    if ref.startswith("stand:"):
-        q = c.execute(text(f"{_QUAL} WHERE run_ref = :s AND gate = 'G3' ORDER BY created_tick, qual_id"),
-                      {"s": ref[len("stand:"):]}).mappings().first()
+    if ref.startswith(STAND_REF):
+        sid = ref[len(STAND_REF):]
+        q = c.execute(text(f"""{_QUAL} WHERE (run_ref = :prefixed OR run_ref = :bare) AND gate = 'G3'
+                               ORDER BY created_tick, qual_id"""),
+                      {"prefixed": f"{STAND_REF}{sid}", "bare": sid}).mappings().first()
         return _stand_obs(c, p, q)
     if ref.startswith("program:") and ":seed" in ref:
         program_hash, _, seed_s = ref[len("program:"):].rpartition(":seed")
@@ -250,10 +276,7 @@ def observe_stand(c: Connection, p: dict) -> Obs | None:
                                    AND (scenario IS NULL OR scenario <> 'weather_go')
                                    ORDER BY created_tick, qual_id"""), {"h": program_hash}).mappings().all()
         for q in quals:
-            req = c.execute(text("SELECT request_json FROM stand_runs WHERE stand_run_id = :s"),
-                            {"s": q["run_ref"]}).scalar() if q["run_ref"] else None
-            body = _loads(req)
-            run_seed = body.get("dispersion_seed", body.get("seed"))
+            run_seed = _stand_seed(_stand_row(c, q["run_ref"], "request_json"))
             if (run_seed is None and seed == 0) or (run_seed is not None and int(run_seed) == seed):
                 return _stand_obs(c, p, q)
     return None
