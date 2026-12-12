@@ -5,7 +5,7 @@ failing rule blocks. A missing world key takes its permissive default (cash = +i
 clearance = clear, data fresh, calibration locked, programs released), so a fixture names only what
 its rule needs. R0 is the dispatcher's guard, not here. R2, R9, R10 are S3's.
 
-Owned subset in Tier 1: R1, R3 (transfers and deal replies), R4, R5, R6 v1, R12, R13, R14 (bid floor), R15.
+Owned subset in Tier 1: R1, R3 (transfers and deal replies), R4, R5, R6 v1, R8, R12, R13, R14 (bid floor), R15.
 """
 from __future__ import annotations
 
@@ -113,6 +113,13 @@ def evaluate(intent: dict, world: dict) -> dict:
         if clearance != "clear":
             return _no("R6", clearance=clearance, next_clear_eta_ticks=world.get("home_next_clear_eta_ticks"))
 
+    # R8 test-stand spend per rolling hour (transport_unknown rows count at the full fee)
+    if intent.get("stand_fee_usd") is not None:
+        spent = float(world.get("stand_spend_last_hour_usd", 0.0))
+        cap8 = float(world.get("hitl_usd_per_hour", INF))
+        if spent + float(intent["stand_fee_usd"]) > cap8:
+            return _no("R8", spent_last_hour_usd=spent, fee_usd=float(intent["stand_fee_usd"]), cap_usd=cap8)
+
     # R12 calibration gate: nothing binds to a real vehicle before a locked calibration
     if (kinds & BIND_KINDS or intent.get("step") in ("upload", "bind")) and not world.get("calibration_locked", True):
         return _no("R12", reason="no locked twin calibration")
@@ -141,7 +148,8 @@ def build_world(conn: Connection, now_ms: int | None = None) -> dict:
     """The world the daemon evaluates live intents against. Only DB reads."""
     now = db.now_ms() if now_ms is None else now_ms
     w: dict = {}
-    for name in ("halt", "reserve_floor_usd", "per_mission_cap_usd", "stale_data_ticks", "tier2_unlocked"):
+    for name in ("halt", "reserve_floor_usd", "per_mission_cap_usd", "stale_data_ticks", "tier2_unlocked",
+                 "hitl_usd_per_hour"):
         v = db.policy_param(conn, name)
         if v is not None:
             w[name] = float(v)
@@ -152,6 +160,8 @@ def build_world(conn: Connection, now_ms: int | None = None) -> dict:
                  home_clearance=t["home_clearance"] or "clear", home_next_clear_eta_ticks=t["home_next_clear_eta_ticks"])
     newest = conn.execute(text("SELECT max(received_ms) FROM stream_packets")).scalar()
     w["data_age_ticks"] = INF if newest is None else max(0.0, (now - int(newest)) / TICK_MS)
+    from ground_segment.daemon.stands import stand_spend_last_hour
+    w["stand_spend_last_hour_usd"] = stand_spend_last_hour(conn, now)
     w["calibration_locked"] = conn.execute(text(
         "SELECT 1 FROM twin_calibrations WHERE verdict = 'locked' LIMIT 1")).first() is not None
     return w
