@@ -1,7 +1,8 @@
 # Proposal: autonomy levels for R3 and the Tier 2 gate
 
-**Status:** DRAFT, needs team agreement (contract change: research/13 §8.1, research/06 §7). Code is merged behind `autonomy_level = 0`, which behaves exactly like today's contract.
-**Owner:** S1 (daemon policy). **Touches:** S3 (Strategist rulings, Reviewer), S4/economy (pricer inputs), S2 (calibration lock).
+**Status:** DRAFT, needs team agreement (contract change: research/13 §8.1, research/06 §7).
+**Author:** Dhruva (S4). **Needs:** Catherine (S1: daemon policy engine, `policy_params` seed row), Rishabh (S3: Strategist rulings, Reviewer, operator), Blar (S2: calibration lock), AVemmos (S5: notifications on Mission Control).
+**Code so far:** `ground_segment/desk/autonomy.py` (decision rules, used today only by the desk's drawdown restart; the desk defaults to level 0 = today's behaviour). Nothing in S1's paths is changed.
 
 ## Why
 
@@ -34,7 +35,7 @@ Hands-off makes guardrails matter more. So this proposal keeps every hard limit,
 | 1 BOUNDED | R3 intents that pass the machine checks below **plus the Reviewer** are approved automatically; anything outside the bounds is denied. Humans are notified, not waited on |
 | 2 HANDS_OFF | Level 1, plus: Tier 2 unlocks itself when the gate holds, the desk restarts itself once after a drawdown cool-off, and Strategist `escalate_human` rulings auto-decline |
 
-Every automatic answer still writes an `approvals` row with `decided_by = 'auto:L<level>:<intent>'`. That gives the trace and the judges one row per hands-off decision. No schema change is needed.
+On adoption, Catherine adds the seed row and the daemon calls `autonomy.decide()` where it raises an approvals row. Every automatic answer still writes an `approvals` row with `decided_by = 'auto:L<level>:<intent>'`. That gives the trace and the judges one row per hands-off decision. No schema change is needed.
 
 ## Replacement text: research/13 §8.1, row R3
 
@@ -42,7 +43,7 @@ Every automatic answer still writes an `approvals` row with `decided_by = 'auto:
 > R3 | Human approval (default deny after 120 ticks (calibration locks: 900 ticks)); contracts … scrapping or deorbiting an asset; selling the starter vehicle; `set_trusted_peers` or any transfer to a non-allowlisted company; contracts > $250k; credit draws > $500k; a second breaker trip on one mission; locking a twin calibration
 
 **Proposed:**
-> R3 | **Approval by autonomy level** (`common/autonomy.py`). **Never automatic** (human only, deny after 120 ticks): `set_trusted_peers`; any transfer to a non-allowlisted company; scrapping or deorbiting an asset; selling the starter vehicle; any action triggered by another company's message text; locking an **out-of-tolerance** calibration. **Level 0:** everything else in this row also waits for a human (today's rule). **Level ≥ 1, automatic within bounds, else deny:** locking a `within_tolerance` calibration when the pipeline's independent replay reproduces it and the Reviewer approves; `propose_`/`accept_p2p_contract` ≤ $250k with an allowlisted counterparty, price inside the R14 band, desk guardrails passing and Reviewer approval (contracts > $250k: deny); credit draws ≤ $1M with pricer payback ≤ 600 ticks (R11) and auto-repay armed (> $1M: deny); a second breaker trip parks the mission (deny). Every automatic decision writes an `approvals` row with `decided_by = 'auto:L<n>:<intent>'`.
+> R3 | **Approval by autonomy level** (`desk/autonomy.py`, moved to `common/` on adoption). **Never automatic** (human only, deny after 120 ticks): `set_trusted_peers`; any transfer to a non-allowlisted company; scrapping or deorbiting an asset; selling the starter vehicle; any action triggered by another company's message text; locking an **out-of-tolerance** calibration. **Level 0:** everything else in this row also waits for a human (today's rule). **Level ≥ 1, automatic within bounds, else deny:** locking a `within_tolerance` calibration when the pipeline's independent replay reproduces it and the Reviewer approves; `propose_`/`accept_p2p_contract` ≤ $250k with an allowlisted counterparty, price inside the R14 band, desk guardrails passing and Reviewer approval (contracts > $250k: deny); credit draws ≤ $1M with pricer payback ≤ 600 ticks (R11) and auto-repay armed (> $1M: deny); a second breaker trip parks the mission (deny). Every automatic decision writes an `approvals` row with `decided_by = 'auto:L<n>:<intent>'`.
 
 ## Replacement text: research/06 §7, gate row 5
 

@@ -29,3 +29,5 @@ One line per change. Format: `date time · who · change · contract home`.
 ## Team split (2026-12-12)
 
 - 2026-12-12 10:45 · Rishabh · Five workstreams. S4 is now Economy and markets (pricer, kit, trading desk; Dhruva). New S5 is Mission Control and assurance (`web/`, `world/`, `pricer/grader.py`, `flight_sw/site_fdir.py`; AVemmos). The trading desk moves from S1 to S4. Path owners are in TEAM.md; commit rules in CLAUDE.md · TEAM.md, research/06 §3, research/10 §8–§9, research/13 §0
+- 2026-12-12 · Dhruva (S4) · PROPOSED: autonomy levels for R3 and the Tier 2 gate, infra-first desk rules · research/13 §8.1 R3, research/06 §7 · docs/proposals/R3-autonomy.md. Needs S1 to add the `autonomy_level` seed row and call `desk/autonomy.decide()` from the daemon.
+- 2026-12-12 · Dhruva (S4) · Desk RFP floor margin 0.15 to match plan_math (was 0.10); tests/pricer/test_pricer_consistency.py keeps desk and economy formulas equal.
