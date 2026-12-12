@@ -1,4 +1,4 @@
-"""The daemon's 1 Hz loop: hold the lease, correlate receipts, send pending batches (research/10 section 2.1).
+"""The daemon's 1 Hz loop: hold the lease, correlate receipts, expand directives, advance missions, send batches (research/10 section 2.1).
 
 No HTTP happens unless DISPATCH_ENABLED=1 AND this process holds the 'daemon' lease. Receipt
 correlation and the admin route read and write only the DB.
@@ -15,9 +15,10 @@ import httpx
 from sqlalchemy.engine import Engine
 
 from ground_segment.common import db
-from ground_segment.daemon import receipts
+from ground_segment.daemon import directives, receipts
 from ground_segment.daemon.admin import current_tick, make_app
 from ground_segment.daemon.dispatcher import Dispatcher
+from ground_segment.daemon.executor import Executor
 
 log = logging.getLogger("daemon")
 
@@ -35,6 +36,7 @@ class Daemon:
         self.dispatcher = dispatcher
         self.holder = holder
         self.fencing_token: int | None = None
+        self.executor = Executor()
 
     def tick_once(self) -> dict:
         with self.engine.begin() as c:
@@ -47,8 +49,13 @@ class Daemon:
             return {"leader": False, "tick": tick}
         with self.engine.begin() as c:
             corr = receipts.correlate(c, tick)
+        with self.engine.begin() as c:
+            expanded = directives.expand(c, tick)
+        with self.engine.begin() as c:
+            missions = self.executor.run(c, tick, token)
         sent = self.dispatcher.send_pending(tick, token)
-        return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "sent": sent}
+        return {"leader": True, "tick": tick, "fencing": token, "correlation": corr, "directives": expanded,
+                "missions": missions, "sent": sent}
 
     def run_forever(self, period_s: float = 1.0) -> None:
         while True:
