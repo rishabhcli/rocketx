@@ -17,7 +17,7 @@ from sqlalchemy.engine import Engine
 from ground_segment.common import db
 from ground_segment.daemon import approvals, directives, receipts, stands
 from ground_segment.daemon.admin import current_tick, make_app
-from ground_segment.daemon.dispatcher import Dispatcher
+from ground_segment.daemon.dispatcher import Dispatcher, adopt_inflight
 from ground_segment.daemon.executor import Executor
 
 log = logging.getLogger("daemon")
@@ -47,6 +47,9 @@ class Daemon:
         if token != self.fencing_token:
             log.info("lease %s holder=%s fencing=%s", "acquired" if token is not None else "lost", self.holder, token)
             self.fencing_token = token
+            if token is not None:   # takeover (restart, handover): re-send the old holder's in-flight batches
+                with self.engine.begin() as c:
+                    adopt_inflight(c, token)
         if token is None:
             return {"leader": False, "tick": tick}
         with self.engine.begin() as c:

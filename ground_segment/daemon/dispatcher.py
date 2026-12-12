@@ -195,3 +195,22 @@ class Dispatcher:
                 "SELECT batch_id FROM batches WHERE status = 'pending' AND fencing_token = :f ORDER BY created_ms, batch_id"),
                 {"f": fencing_token})]
         return [(b, self.send(b, tick)) for b in ids]
+
+
+def adopt_inflight(conn: Connection, fencing_token: int) -> list[str]:
+    """A new lease holder takes over the previous holder's in-flight batches (research/13 section 2.1 item 6).
+
+    Every non-canary batch still 'pending' or 'sent' under an older token is re-stamped with the new token and set
+    back to 'pending', so send_pending re-sends it with the SAME idempotency key (the server dedupes). Only the lease
+    holder calls this, right after acquiring; a stale holder still fails the lease re-read in send(). Idempotent.
+    """
+    ids = [r[0] for r in conn.execute(text(
+        "SELECT batch_id FROM batches WHERE status IN ('pending', 'sent') AND fencing_token < :f AND canary = 0 "
+        "ORDER BY created_ms, batch_id"), {"f": fencing_token})]
+    ids = [b for b in ids if not is_canary_key(b)]
+    for b in ids:
+        conn.execute(text("UPDATE batches SET fencing_token = :f, status = 'pending', updated_ms = :t "
+                          "WHERE batch_id = :b AND fencing_token < :f"), {"f": fencing_token, "t": db.now_ms(), "b": b})
+    if ids:
+        log.warning("adopted_inflight fencing=%s batches=%s", fencing_token, ids)
+    return ids
