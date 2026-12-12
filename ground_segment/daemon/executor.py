@@ -8,7 +8,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 from ground_segment.common import db
-from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_program
+from ground_segment.daemon import dispatcher, launch_mission, policy, qualify_inputs, qualify_program
 from ground_segment.daemon.workflow import (TERMINAL, Batch, Block, Checkpoint, ConsumeSignal, Note, SqlWorkflows,
                                             StandRequest, batch_view, params_of)
 
@@ -109,6 +109,8 @@ def qualify_world(conn: Connection, base: dict, mission: dict, params: dict) -> 
     cal = conn.execute(text("SELECT calibration_id, locked_ms FROM twin_calibrations WHERE verdict = 'locked' "
                             "ORDER BY locked_ms DESC LIMIT 1")).mappings().first()
     w["locked_calibration"] = dict(cal) if cal else None
+    w["sweep_wind_shear_ms"] = qualify_inputs.sweep_wind_shear_ms(conn, h)
+    w["live_wind_shear_ms"] = qualify_inputs.live_wind_shear_ms(conn)
     qual = {}
     for row in conn.execute(text("""SELECT qual_id, gate, passed, created_ms FROM qual_results
                                     WHERE program_hash = :h AND status = 'done' ORDER BY created_ms, qual_id"""),

@@ -27,13 +27,17 @@ def required_runs(program: dict) -> list[str]:
     if program["mode"] == "flight":
         return list(FLIGHT_RUNS)
     runs = list(SITE_SCENARIOS)
+    # [CONFIRM] research/13 7.1 adds cryo_boiloff "if the asset has tanks"; no contract field says so yet, and the
+    # Tier 1 compute kit has none, so has_tanks is a placeholder until the envelope carries it.
     if program["envelope"].get("has_tanks"):
         runs.append("cryo_boiloff")
     return runs
 
 
-def stand_body(program: dict, label: str) -> tuple[str, dict]:
-    """(kind, request body) for one stand run (research/13 sections 5.4, 7.1)."""
+def stand_body(program: dict, label: str, wind_shear_ms: float | None = None) -> tuple[str, dict]:
+    """(kind, request body) for one stand run (research/13 sections 5.4, 7.1). The nominal run leaves wind_shear_ms to
+    the server (live); seeded runs send it explicitly. The program goes inline as `script`: it is not uploaded
+    before RELEASED (upload happens in launch_mission). [CONFIRM] the field for an uploaded program_id."""
     env = program["envelope"]
     if program["mode"] == "flight":
         body = {"blueprint_id": env.get("blueprint_id"), "phase": program["phase"],
@@ -41,6 +45,8 @@ def stand_body(program: dict, label: str) -> tuple[str, dict]:
                 "payload_mass_t": float(env.get("payload_mass_t_max") or 0.0), "script": program["source_text"]}
         if label != "nominal":
             body["dispersion_seed"] = int(label.removeprefix("seed"))
+            if wind_shear_ms is not None:
+                body["wind_shear_ms"] = float(wind_shear_ms)
         return "flight", body
     return "autonomy", {"code": program["source_text"], "scenario": label, "ticks": 72, "seed": 42}
 
@@ -92,7 +98,16 @@ def _stand_steps(mid: str, program: dict, world: dict, params: dict, tick: int) 
             if tick < last["created_tick"] + TRANSPORT_RETRY_AFTER:
                 return []
         # request this run (one per tick per mission keeps us under the stand semaphore and quota)
-        kind, body = stand_body(program, label)
+        shear_note = {}
+        shear = params.get("seeded_wind_shear_ms")
+        if program["mode"] == "flight" and label != "nominal" and shear is None:
+            shear, source = world.get("sweep_wind_shear_ms"), "g2_sweep"
+            if shear is None:
+                shear, source = world.get("live_wind_shear_ms"), "live"
+            if shear is None:
+                return _hold("guard:wind_shear", "no wind shear known for the seeded stand runs", f"mission:{mid}", params)
+            shear_note = {"seeded_wind_shear_ms": shear, "seeded_wind_shear_source": source}
+        kind, body = stand_body(program, label, shear)
         intent = {"kind": "stand_run", "step": "stand", "mission_id": mid, "est_cost_usd": FEE_USD[kind],
                   "stand_fee_usd": FEE_USD[kind]}
         decision = policy.evaluate(intent, world)
@@ -102,7 +117,8 @@ def _stand_steps(mid: str, program: dict, world: dict, params: dict, tick: int) 
             return [Block(decision, f"mission:{mid}:stand:{label}"),
                     Note({"held_by": decision["rule_id"], "last_error": f"held by {decision['rule_id']}"})]
         clear = [Note({"held_by": None, "last_error": None})] if params.get("held_by") else []
-        return clear + [StandRequest(kind=kind, label=label, body=body, program_hash=program["program_hash"])]
+        note = [Note(shear_note)] if shear_note else []
+        return clear + note + [StandRequest(kind=kind, label=label, body=body, program_hash=program["program_hash"])]
     last_ref = max((r[-1]["stand_run_id"] for r in by_label.values()), default=None)
     return [Checkpoint("HITL_OK", "stands_passed", evidence_ref=f"stand:{last_ref}" if last_ref else None,
                        detail={"runs": runs})]

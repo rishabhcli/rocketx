@@ -40,8 +40,8 @@ def engine():
         c.execute(text("INSERT INTO stream_packets (stream_epoch, seq, tick, kind, payload_json, received_ms, source) "
                        "VALUES (7, 1, 500, 'telemetry_pulse', '{}', :t, 'ws')"), {"t": NOW + 10**9})
         db.advance_cursor(c, 7, 1, 500)
-        c.execute(text("INSERT INTO telemetry (stream_epoch, tick, seq, cash_usd, credit_debt_usd, payload_json) "
-                       "VALUES (7, 500, 1, 3990000, 0, '{}')"))
+        c.execute(text("INSERT INTO telemetry (stream_epoch, tick, seq, cash_usd, credit_debt_usd, home_wind_shear_ms, "
+                       "payload_json) VALUES (7, 500, 1, 3990000, 0, 7.0, '{}')"))
     yield eng
     eng.dispose()
 
