@@ -267,3 +267,36 @@ def test_twin_pipeline_weather_go_and_site_labels(db_url):
     assert rows["weather_go"].mode == "flight" and rows["weather_go"].run_ref.startswith("stand:SR-")
     assert (rows["high_heat"].passed, rows["cme_storm"].passed, rows["kessler_debris"].passed) == (1, 0, 0)
     assert rows["high_heat"].mode == "site"
+
+
+# The live autonomy stand (SR-6, 2026-12-12) answers with `survived` (bool) and `final_health`, not the
+# portal cookbook's `outcome` / `min_health`; the trace, when it carries health, gives the minimum.
+LIVE_SITE_KEYS = {"brownout_ticks": 0, "execution_backend": "vm", "fee_charged_usd": 750.0, "final_battery_kwh": 80.0,
+                  "final_bus_temp_k": 300.0, "final_mem": {}, "max_bus_temp_k": 330.0, "min_bus_temp_k": 260.0,
+                  "ok": True, "overheat_ticks": 0, "remaining_cash_est_usd": 3.4e6, "scenario": "high_heat",
+                  "ticks_simulated": 72, "total_boiloff_t": 0.0, "total_mined_t": 0.0, "trace": [], "vm_fault": None}
+
+
+def test_twin_pipeline_site_live_response_fields(db_url):
+    eng = engine_for(db_url)
+    site = {"program_hash": "sha256:s2", "mode": "site", "phase": "site", "source_text": "def step_site(t, m): pass",
+            "envelope": {}}
+    _stand_run(eng, "QP-5", site, "high_heat", {**LIVE_SITE_KEYS, "survived": True, "final_health": 0.97})
+    _stand_run(eng, "QP-5", site, "lunar_night", {**LIVE_SITE_KEYS, "survived": False, "final_health": 0.97})
+    _stand_run(eng, "QP-5", site, "cme_storm", {**LIVE_SITE_KEYS, "survived": True, "final_health": 0.85})
+    _stand_run(eng, "QP-5", site, "cryo_boiloff", {**LIVE_SITE_KEYS, "survived": True, "final_health": 0.99,
+                                                   "vm_fault": "sel_latched"})
+    _stand_run(eng, "QP-5", site, "kessler_debris", {**LIVE_SITE_KEYS, "survived": True, "final_health": 0.99,
+                                                     "trace": [{"tick": 1, "health": 1.0}, {"tick": 2, "health": 0.80},
+                                                               {"tick": 3, "health": 0.99}]})
+    qualify.pipeline_once(db_url)
+    with eng.connect() as c:
+        rows = {r.scenario: r for r in c.execute(text("SELECT scenario, passed, metrics_json FROM qual_results "
+                                                      "WHERE gate = 'G3' AND mode = 'site'"))}
+    got = {s: rows[s].passed for s in rows}
+    assert got == {"high_heat": 1, "lunar_night": 0, "cme_storm": 0, "cryo_boiloff": 0, "kessler_debris": 0}
+    m = json.loads(rows["high_heat"].metrics_json)
+    assert m["survived"] is True and m["final_health"] == 0.97 and m["min_health"] == 0.97
+    assert m["health_basis"] == "final_health" and m["fields_recognised"] is True
+    k = json.loads(rows["kessler_debris"].metrics_json)
+    assert k["min_health"] == 0.80 and k["health_basis"] == "trace"

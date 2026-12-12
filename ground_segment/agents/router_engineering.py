@@ -485,7 +485,10 @@ class EngineeringRouter:
     # ---- 5 s housekeeping: mirror qualify_program into patches and site_patches (research/14 §3.3) ---
 
     def housekeeping_5s(self, conn, *, tick: int, at_ms: int | None = None) -> int:
-        state_to_status = {"REJECTED": "gate_failed", "SWEEP_OK": "in_review", "HITL_OK": "qualified",
+        """Returns how many patch rows moved. Also expires past-due lessons (research/14 §2.7)."""
+        conn.execute(text("UPDATE lessons SET status = 'expired' WHERE status = 'active' AND expires_ms < :now_ms"),
+                     {"now_ms": db.now_ms() if at_ms is None else at_ms})
+        state_to_status ={"REJECTED": "gate_failed", "SWEEP_OK": "in_review", "HITL_OK": "qualified",
                            "CALIBRATION_PENDING": "qualified", "RELEASED": "released"}
         moved = 0
         for _, (tbl, _) in PATCH_META.items():

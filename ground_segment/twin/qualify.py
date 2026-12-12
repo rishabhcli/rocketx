@@ -150,17 +150,6 @@ def _unwrap(resp: dict) -> dict:
     return resp
 
 
-def _site_survived(d: dict) -> bool:
-    """Same rule as the daemon's stands.site_survived: live `survived`/`final_health`/`vm_fault`, else the
-    documented `outcome`/`min_health` shape."""
-    if "survived" in d:
-        health = d.get("final_health")
-        return (d.get("survived") is True and not d.get("vm_fault")
-                and isinstance(health, (int, float)) and float(health) >= SITE_MIN_HEALTH)
-    health = d.get("min_health")
-    return d.get("outcome") == "survived" and health is not None and float(health) >= SITE_MIN_HEALTH
-
-
 def _stand_g3(sr) -> tuple[str, bool, str | None, dict]:
     """(mode, passed, scenario, metrics) for one finished stand run. scenario = the daemon's label
     ("nominal", "seed1".., or the site scenario); R6 caution checks (LM- missions) get 'weather_go' (research/13)."""
@@ -180,16 +169,45 @@ def _stand_g3(sr) -> tuple[str, bool, str | None, dict]:
             metrics["error"] = d.get("error", d)
         scenario = "weather_go" if str(sr["mission_id"]).startswith("LM-") else label
         return "flight", ok_http and d.get("outcome") == "success", scenario, metrics
-    keys = ("outcome", "min_health", "diagnostic", "ticks",
-            # live autonomy response fields (SR-6): no outcome/min_health, survived + final_health instead
-            "survived", "final_health", "vm_fault", "overheat_ticks", "brownout_ticks", "max_bus_temp_k",
-            "min_bus_temp_k", "final_battery_kwh", "ticks_simulated", "fee_charged_usd")
-    metrics = {k: d.get(k) for k in keys if k in d}
+    survived, metrics = site_stand_verdict(d)
     metrics.update(http_status=sr["http_status"], label=label)
     if not ok_http:
         metrics["error"] = d.get("error", d)
-    passed = ok_http and _site_survived(d)
-    return "site", passed, label or req.get("scenario", "lunar_night"), metrics
+    return "site", ok_http and survived, label or req.get("scenario", "lunar_night"), metrics
+
+
+SITE_LIVE_KEYS = ("survived", "final_health", "max_bus_temp_k", "min_bus_temp_k", "overheat_ticks", "brownout_ticks",
+                  "vm_fault", "ticks_simulated", "final_battery_kwh")
+
+
+def _trace_min_health(trace) -> float | None:
+    vals = [float(e["health"]) for e in trace if isinstance(e, dict) and isinstance(e.get("health"), (int, float))] \
+        if isinstance(trace, list) else []
+    return min(vals) if vals else None
+
+
+def site_stand_verdict(d: dict) -> tuple[bool, dict]:
+    """(passed, metrics) for one autonomy stand response body, HTTP status aside.
+
+    The live stand (SR-6) answers {survived: bool, final_health, vm_fault, trace, ...}; the portal cookbook
+    shows {outcome: "survived", min_health}. Both are read. Health is min_health when given, else the lowest
+    health in the trace, else final_health. Pass = survived, health >= SITE_MIN_HEALTH and no vm_fault."""
+    metrics = {k: d.get(k) for k in ("outcome", "diagnostic", "ticks", *SITE_LIVE_KEYS) if k in d}
+    if "outcome" in d or "survived" in d:
+        survived = d.get("outcome") == "survived" if "outcome" in d else d.get("survived") is True
+    else:
+        survived = None
+    if isinstance(d.get("min_health"), (int, float)):
+        health, basis = float(d["min_health"]), "min_health"
+    elif _trace_min_health(d.get("trace")) is not None:
+        health, basis = _trace_min_health(d.get("trace")), "trace"
+    elif isinstance(d.get("final_health"), (int, float)):
+        health, basis = float(d["final_health"]), "final_health"
+    else:
+        health, basis = None, None
+    metrics.update(min_health=health, health_basis=basis, fields_recognised=survived is not None and health is not None)
+    passed = bool(survived) and health is not None and health >= SITE_MIN_HEALTH and not d.get("vm_fault")
+    return passed, metrics
 
 
 def ingest_stand_runs(db_url: str | None = None) -> list[str]:

@@ -444,8 +444,29 @@ class Router(EngineeringRouter):
         return [rid]
 
     def _write_lessons(self, conn, task, lessons, t_ms) -> list[str]:
+        """Insert lessons, merging duplicates (research/14 §2.7).
+
+        A duplicate is a live lesson whose lowercased text matches the new one in its first 60 characters.
+        It is confirmed instead of copied: confirmed_count + 1, expires_ms = now + 60 min, the first
+        wording kept. Its applies_to and evidence refs gain the new ones, so a repeat from another role
+        does not drop that role's audience.
+        """
         ids = []
-        for ls in lessons:  # merge and expiry come after first-flight integration (research/10 §5)
+        for ls in lessons:
+            key = ls["lesson_text"].lower()[:60]
+            dup = next((r for r in conn.execute(text(
+                """SELECT lesson_id, lesson_text, evidence_refs_json, applies_to_json FROM lessons
+                   WHERE status = 'active' AND expires_ms > :now_ms ORDER BY created_ms, lesson_id"""),
+                {"now_ms": t_ms}) if r.lesson_text.lower()[:60] == key), None)
+            if dup is not None:
+                refs = list(dict.fromkeys(json.loads(dup.evidence_refs_json) + list(ls["evidence_refs"])))
+                applies = list(dict.fromkeys(json.loads(dup.applies_to_json) + list(ls["applies_to"])))
+                conn.execute(text("""UPDATE lessons SET confirmed_count = confirmed_count + 1, expires_ms = :exp,
+                                     evidence_refs_json = :e, applies_to_json = :a WHERE lesson_id = :l"""),
+                             {"exp": t_ms + LESSON_TTL_MS, "e": db.dumps_json(refs), "a": db.dumps_json(applies),
+                              "l": dup.lesson_id})
+                ids.append(dup.lesson_id)
+                continue
             lid = f"L-{db.next_counter(conn, 'L')}"
             conn.execute(text("""INSERT INTO lessons (lesson_id, source_task_id, source_role, lesson_text,
                                  evidence_refs_json, applies_to_json, status, confirmed_count, created_ms, expires_ms)
