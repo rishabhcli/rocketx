@@ -246,3 +246,11 @@ def test_site_envelope_file_has_the_pipeline_keys_and_the_registered_kit():
     assert set(ENVELOPE_KEYS) <= set(env)
     assert env["blueprint_id"] == "bp-38059" and env["destination_node"] == "sso_polar"
     assert "has_tanks" not in env          # no cryo tanks on the compute kit: exactly 4 autonomy runs
+
+
+def test_envelope_duty_cycle_start_matches_what_the_program_commands_first():
+    """S1's kit-arrival set_policy uses duty_cycle_start; it must equal the program's own first duty."""
+    import json
+    from pathlib import Path
+    env = json.loads((Path(__file__).resolve().parents[2] / "flight_sw" / "site_fdir.envelope.json").read_text())
+    assert env["duty_cycle_start"] == min(1.0, site_params()["duty_max"])
